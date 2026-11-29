@@ -174,9 +174,9 @@ export function initialsOf(name: string): string {
   );
 }
 
-/** Deleting is owner-only, never for a demo or operator account (the web's canDeleteAccount). */
-export function canDeleteAccount(user: { isDemo?: boolean; isAdmin: boolean; role: string } | null, demoBuild: boolean): boolean {
-  return !demoBuild && !!user && !user.isDemo && !user.isAdmin && user.role === "owner";
+/** Everyone can delete their account, except on the shared demo (the web's canDeleteAccount). */
+export function canDeleteAccount(user: { isDemo?: boolean } | null, demoBuild: boolean): boolean {
+  return !demoBuild && !!user && !user.isDemo;
 }
 
 export const PRO_FEATURES = ["Up to 50 connected institutions", 'Manual "Sync now"', "Premium AI models"];

@@ -95,11 +95,13 @@ test("initials take up to two words", () => {
   expect(initialsOf("")).toBe("U");
 });
 
-test("only a real owner can delete", () => {
+test("everyone can delete, except on the shared demo", () => {
   const owner = { role: "owner", isAdmin: false, isDemo: false };
   expect(canDeleteAccount(owner, false)).toBe(true);
-  expect(canDeleteAccount({ ...owner, role: "member" }, false)).toBe(false);
-  expect(canDeleteAccount({ ...owner, isAdmin: true }, false)).toBe(false);
+  const member = { ...owner, role: "member" };
+  const admin = { ...owner, isAdmin: true };
+  expect(canDeleteAccount(member, false)).toBe(true);
+  expect(canDeleteAccount(admin, false)).toBe(true);
   expect(canDeleteAccount({ ...owner, isDemo: true }, false)).toBe(false);
   expect(canDeleteAccount(owner, true)).toBe(false);
   expect(canDeleteAccount(null, false)).toBe(false);

@@ -85,7 +85,9 @@ export default function DeleteAccountSheet() {
       <SheetBar title="Delete account" left={{ title: "Cancel", onPress: () => router.back(), disabled: deleting }} />
       <ScrollView contentInsetAdjustmentBehavior="never" contentContainerStyle={formStyles.body} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive">
         <Text style={[formStyles.lead, { color: t.contentSecondary }]}>
-          This permanently deletes your account, your linked banks and everything in LasagnaFi.
+          {user?.role === "owner"
+            ? "This permanently deletes your account, your linked banks and everything in LasagnaFi."
+            : "This permanently deletes your account. The household and its data stay with its owner."}
         </Text>
         {usesPassword ? (
           <TextField

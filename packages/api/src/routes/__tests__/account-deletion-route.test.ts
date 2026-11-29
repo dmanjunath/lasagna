@@ -46,6 +46,12 @@ vi.mock("../../lib/account-deletion.js", () => ({
   deleteTenantAccount: (tenantId: string) => deleteTenantAccount(tenantId),
 }));
 
+// A household member's deletion removes only their own user row.
+const removeUserRow = vi.fn(async (_tenantId: string, _target: unknown) => {});
+vi.mock("../../lib/auth/remove-user.js", () => ({
+  removeUserRow: (tenantId: string, target: unknown) => removeUserRow(tenantId, target),
+}));
+
 import type { AuthEnv } from "../../middleware/auth.js";
 import type { SessionPayload } from "../../lib/session.js";
 import { accountRouter } from "../account.js";
@@ -162,5 +168,36 @@ describe("DELETE /api/account local-account password", () => {
     expect(res.status).toBe(200);
     expect(workosLogin).toHaveBeenCalled();
     expect(verifyPassword).not.toHaveBeenCalled();
+  });
+});
+
+// Everyone who can sign up can delete their account (guideline 5.1.1(v)).
+describe("DELETE /api/account for every kind of account", () => {
+  it("an admin owner deletes like any owner", async () => {
+    const res = await del(appWithSession({ ...owner, isAdmin: true }));
+    expect(res.status).toBe(200);
+    expect(deleteTenantAccount).toHaveBeenCalledWith("tenant-1");
+  });
+
+  it("a household member deletes only their own user, never the household", async () => {
+    selfFindFirst.mockResolvedValue({ email: "partner@example.com", workosUserId: "wos-2" });
+    const res = await del(appWithSession({ ...owner, userId: "user-2", role: "member" }));
+    expect(res.status).toBe(200);
+    expect(removeUserRow).toHaveBeenCalledWith("tenant-1", { id: "user-2", workosUserId: "wos-2" });
+    expect(deleteTenantAccount).not.toHaveBeenCalled();
+  });
+
+  it("a member with a wrong code removes nothing", async () => {
+    authenticateWithMagicAuth.mockRejectedValue(new Error("bad code"));
+    const res = await del(appWithSession({ ...owner, userId: "user-2", role: "member" }));
+    expect(res.status).toBe(401);
+    expect(removeUserRow).not.toHaveBeenCalled();
+    expect(deleteTenantAccount).not.toHaveBeenCalled();
+  });
+
+  it("the shared demo account still cannot be deleted", async () => {
+    const res = await del(appWithSession({ ...owner, isDemo: true }));
+    expect(res.status).toBe(403);
+    expect(deleteTenantAccount).not.toHaveBeenCalled();
   });
 });

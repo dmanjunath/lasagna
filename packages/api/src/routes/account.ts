@@ -7,6 +7,7 @@ import { type AuthEnv } from "../middleware/auth.js";
 import * as workos from "../lib/auth/workos.js";
 import { authMode } from "../lib/auth/mode.js";
 import { deleteTenantAccount } from "../lib/account-deletion.js";
+import { removeUserRow } from "../lib/auth/remove-user.js";
 import { verifyPassword } from "../lib/password.js";
 import { cookieFlagsFor } from "./auth.js";
 
@@ -39,8 +40,6 @@ accountRouter.delete("/", async (c) => {
   if (authMode() !== "workos") return c.json({ error: "Not supported" }, 501);
   const session = c.get("session");
   if (session.isDemo) return c.json({ error: "Demo accounts cannot be deleted" }, 403);
-  if (session.isAdmin) return c.json({ error: "Operator accounts cannot self-delete" }, 403);
-  if (session.role !== "owner") return c.json({ error: "Only the account owner can delete the account" }, 403);
 
   const body = await c.req
     .json<{ code?: string; password?: string }>()
@@ -72,6 +71,14 @@ accountRouter.delete("/", async (c) => {
   } else {
     try { await workos.authenticateWithMagicAuth({ email: user.email, code }); }
     catch { return c.json({ error: "Invalid or expired code" }, 401); }
+  }
+
+  // A household member deletes only themselves, as leaving the household does.
+  // The household and its data stay with the owner.
+  if (session.role !== "owner") {
+    await removeUserRow(session.tenantId, { id: session.userId, workosUserId: user.workosUserId });
+    deleteCookie(c, COOKIE_NAME, { path: "/", ...cookieFlagsFor(c) });
+    return c.json({ ok: true });
   }
 
   // Deletion cascades from the tenant row, so it would take down every member

@@ -109,13 +109,13 @@ function useMediaQuery(query: string): boolean {
 type AuthUser = NonNullable<ReturnType<typeof useAuth>["user"]>;
 
 /**
- * Deleting is owner-only, and never for a demo or operator account. Shared by
- * the card and by the rail entry that holds it, so the rail can never offer a
+ * Everyone can delete their account, except on the shared demo. Shared by the
+ * card and by the rail entry that holds it, so the rail can never offer a
  * section whose only contents render nothing. A type guard, so the card keeps
  * the non-null `user` its early return used to give it.
  */
 function canDeleteAccount(user: AuthUser | null | undefined, isDemo: boolean): user is AuthUser {
-  return !isDemo && !!user && !user.isDemo && !user.isAdmin && user.role === "owner";
+  return !isDemo && !!user && !user.isDemo;
 }
 
 const FILING_STATUS_OPTIONS: { value: string; label: string }[] = [
@@ -1694,7 +1694,7 @@ function DeleteAccountCard() {
   // Silence while the word is still being typed, complain once it cannot match.
   const confirmError = typed && !"DELETE".startsWith(typed) ? "Type DELETE exactly." : undefined;
 
-  // The API rejects demo/admin sessions anyway — don't show them a dead end.
+  // The API rejects demo sessions anyway — don't show them a dead end.
   if (!canDeleteAccount(user, isDemo)) return null;
 
   return (
@@ -1707,7 +1707,9 @@ function DeleteAccountCard() {
           <div className="min-w-0">
             <h3 className="text-[15px] font-bold text-content">Delete account</h3>
             <p className="mt-0.5 text-[13px] font-medium text-content-muted">
-              Permanently delete your account and data.
+              {user.role === "owner"
+                ? "Permanently delete your account and data."
+                : "Permanently delete your account. The household and its data stay with its owner."}
             </p>
           </div>
         </div>
