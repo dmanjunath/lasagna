@@ -8,6 +8,7 @@ import { isAmountsHidden } from '../lib/hide-amounts';
 import { MaskedText, MoneyInput } from '../components/uikit';
 import { Alert, Button, EmptyState, Field, Input, PageMeta, PageMetaItem, SegmentedControl, Skeleton, TextLink, Tooltip, useToast } from '../components/uikit';
 import { useConfirm, filterByRange, type Range, type TrendPoint } from '../components/ds';
+import { RulesPanel } from '../components/rules/RulesPanel';
 import { smoothLinePath, pickXLabels } from '../components/ds/TrendChart';
 import { clampedDomain } from '../lib/chart-domain';
 import { InstIcon } from '../components/common/InstIcon';
@@ -88,6 +89,9 @@ export function AccountDetail() {
   const [, setLocation] = useLocation();
   const confirm = useConfirm();
   const toast = useToast();
+  // A recategorized row's "Create rule", and the list's reload after a rule.
+  const [ruleSeed, setRuleSeed] = useState<{ merchantText: string; category: string } | null>(null);
+  const [txRefresh, setTxRefresh] = useState(0);
   // One toast at a time on this page: a link, its unlink and the Undo are one
   // subject, and a stack of them contradicts itself.
   const dismissLast = useRef<(() => void) | null>(null);
@@ -1208,8 +1212,9 @@ export function AccountDetail() {
 
       {/* ── Transactions — this account's activity, searchable + paginated. ── */}
       <section className="mt-6">
-        <TransactionList accountId={id} title="Transactions" />
+        <TransactionList accountId={id} title="Transactions" refreshKey={txRefresh} onCreateRule={setRuleSeed} />
       </section>
+      <RulesPanel open={ruleSeed !== null} seed={ruleSeed} onClose={() => setRuleSeed(null)} onChanged={() => setTxRefresh((k) => k + 1)} />
 
     </div>
   );

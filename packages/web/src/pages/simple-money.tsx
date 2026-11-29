@@ -14,7 +14,8 @@ import { HiddenAmount } from '../components/uikit';
 import { Alert, Badge, Button, SegmentedControl, EmptyState, PageMeta, PageMetaItem, PageMetaSkeleton, Skeleton, TextLink, useToast, Tooltip } from '../components/uikit';
 import { ValueSourceBadge } from '../components/common/ValueSourceBadge';
 import { CategoryPicker } from '../components/common/CategoryPicker';
-import { TxnRow } from '../components/transactions/TransactionList';
+import { CreateRuleBar, TxnRow } from '../components/transactions/TransactionList';
+import { RulesPanel } from '../components/rules/RulesPanel';
 import { TransactionDetail } from '../components/transactions/TransactionDetail';
 import { NetWorthTrendCard } from '../components/common/NetWorthTrendCard';
 import { type TrendPoint } from '../components/ds';
@@ -86,6 +87,11 @@ export function SimpleMoney() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [detailTx, setDetailTx] = useState<Transaction | null>(null);
+  // After an inline recategorize: the offer under the row, then the rule panel it opens.
+  const [rulePrompt, setRulePrompt] = useState<{ txId: string; merchantText: string; category: string } | null>(null);
+  const [ruleSeed, setRuleSeed] = useState<{ merchantText: string; category: string } | null>(null);
+  // The "Moved to" toast: one at a time, and gone once its rule sheet opens.
+  const movedToast = useRef<(() => void) | null>(null);
   // How the account lists are grouped: by asset category (default) or by the
   // institution they're connected through. Persisted so the choice survives.
   const [groupBy, setGroupBy] = useState<GroupBy>(() => {
@@ -137,6 +143,10 @@ export function SimpleMoney() {
     api.getItems().then((d) => setItems(d.items)).catch(() => {});
     reloadFacts();
   };
+  // A rule may have recategorized the recent rows.
+  const reloadTransactions = () => {
+    api.getTransactions({ limit: 8 }).then((d) => setTransactions(d.transactions)).catch(() => {});
+  };
   // Balances moved, so the count and net worth may have too.
   const reloadFacts = () => {
     api.getFacts().then(setFacts).catch(() => setFacts(null));
@@ -176,8 +186,10 @@ export function SimpleMoney() {
     setTransactions((prev) => prev.map((t) => (t.id === tx.id ? { ...t, categoryId: newCatId } : t)));
     try {
       await api.updateTransactionCategory(tx.id, newCatId);
+      setRulePrompt({ txId: tx.id, merchantText: tx.merchantName || tx.name, category: newCatId });
       const undo = async () => {
         setTransactions((prev) => prev.map((t) => (t.id === tx.id ? { ...t, categoryId: prevCatId } : t)));
+        setRulePrompt(null);
         try {
           await api.updateTransactionCategory(tx.id, prevCatId);
           toast({ tone: 'info', title: 'Change undone' });
@@ -186,7 +198,8 @@ export function SimpleMoney() {
           setEditError("Couldn't undo. Try again.");
         }
       };
-      toast({
+      movedToast.current?.();
+      movedToast.current = toast({
         tone: 'positive',
         title: `Moved to ${displayOf({ categoryId: newCatId }).label}`,
         duration: 6000,
@@ -510,10 +523,10 @@ export function SimpleMoney() {
               const isIncome = amount < 0;
               const display = displayOf({ categoryId: t.categoryId });
               return (
-                // Row click opens the drawer, as on /transactions. TxnRow is the
-                // wrapper's first child, so the wrapper carries the border.
+                <React.Fragment key={t.id}>
+                {/* Row click opens the drawer, as on /transactions. TxnRow is the
+                    wrapper's first child, so the wrapper carries the border. */}
                 <div
-                  key={t.id}
                   onClick={() => setDetailTx(t)}
                   className="cursor-pointer border-t border-line transition-colors first:border-t-0 first:rounded-t-ui-xl last:rounded-b-ui-xl hover:bg-canvas-sunken/60"
                 >
@@ -535,16 +548,32 @@ export function SimpleMoney() {
                   excluded={t.excludedAt != null}
                 />
                 </div>
+                {rulePrompt?.txId === t.id && (
+                  <CreateRuleBar
+                    merchantText={rulePrompt.merchantText}
+                    category={rulePrompt.category}
+                    onCreate={() => {
+                      movedToast.current?.();
+                      setRuleSeed({ merchantText: rulePrompt.merchantText, category: rulePrompt.category });
+                      setRulePrompt(null);
+                    }}
+                    onDismiss={() => setRulePrompt(null)}
+                  />
+                )}
+                </React.Fragment>
               );
             })}
           </div>
         </section>
       )}
 
+      <RulesPanel open={ruleSeed !== null} seed={ruleSeed} onClose={() => setRuleSeed(null)} onChanged={reloadTransactions} />
+
       <TransactionDetail
         open={detailTx !== null}
         tx={detailTx}
         onClose={() => setDetailTx(null)}
+        onRuleChanged={reloadTransactions}
         onSaved={(patch) => {
           if (!detailTx) return;
           setTransactions((prev) => prev.map((t) => (t.id === detailTx.id ? {

@@ -14,6 +14,8 @@ type Toast = {
   /** `celebrate`: a win (a goal reached). The theme's happy mascot and a sparkle where it has them, else a positive toast. */
   tone: "positive" | "negative" | "celebrate";
   action?: { label: string; onPress: () => void };
+  /** A second action after the first (Undo, then Create rule). */
+  secondary?: { label: string; onPress: () => void };
   duration: number;
 };
 
@@ -103,21 +105,24 @@ export function ToastHost() {
         <Text style={[styles.title, { color: t.content }]} numberOfLines={3}>
           {toast.title}
         </Text>
-        {toast.action ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={toast.action.label}
-            hitSlop={10}
-            onPress={() => {
-              Haptics.selectionAsync();
-              toast.action?.onPress();
-              hide(toast.id);
-            }}
-            style={({ pressed }) => [styles.action, { opacity: pressed ? 0.6 : 1 }]}
-          >
-            <Text style={[styles.actionText, { color: t.brandInk }]}>{toast.action.label}</Text>
-          </Pressable>
-        ) : null}
+        {[toast.action, toast.secondary].map((a) =>
+          a ? (
+            <Pressable
+              key={a.label}
+              accessibilityRole="button"
+              accessibilityLabel={a.label}
+              hitSlop={10}
+              onPress={() => {
+                Haptics.selectionAsync();
+                a.onPress();
+                hide(toast.id);
+              }}
+              style={({ pressed }) => [styles.action, { opacity: pressed ? 0.6 : 1 }]}
+            >
+              <Text style={[styles.actionText, { color: t.brandInk }]}>{a.label}</Text>
+            </Pressable>
+          ) : null,
+        )}
       </Animated.View>
     </View>
   );

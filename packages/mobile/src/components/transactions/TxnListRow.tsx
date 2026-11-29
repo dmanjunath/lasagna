@@ -133,6 +133,7 @@ function TxnListRowBase({
           showDate={showDate}
           hideAccount={hideAccount}
           onPress={actions.open}
+          menuOnHold
           surface={surface}
           accessibilityActions={a11yActions}
           onAccessibilityAction={(e: AccessibilityActionEvent) => run(e.nativeEvent.actionName)}

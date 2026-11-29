@@ -1,13 +1,15 @@
 import type { TxnQueryRow } from "@web/lib/api";
-import { useCallback, useMemo, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Fragment, useCallback, useMemo, useRef } from "react";
 import { View } from "react-native";
+import { CreateRuleBar } from "@/components/transactions/CreateRuleBar";
 import { TxnListRow, type RowActions } from "@/components/transactions/TxnListRow";
 import { useTxnEdits } from "@/components/transactions/useTxnEdits";
 import { useAmountsHidden } from "@/lib/hide-amounts";
 import { openPath } from "@/lib/navigation";
 import { useCategoryDisplay } from "@/lib/taxonomy";
 import { EMPTY_FILTERS, filtersToSearchParams, type TxnFilters } from "@/lib/txn-filters";
-import { pickCategory } from "@/lib/txn-sheets";
+import { openRuleSheet, pickCategory } from "@/lib/txn-sheets";
 import { openTransaction } from "@/lib/txn-store";
 import { Card, CardHeader } from "@/ui/Card";
 import { space } from "@/theme";
@@ -38,6 +40,8 @@ export function RecentActivityCard({
   const display = useCategoryDisplay();
   const label = useCallback((id: string) => display(id).label, [display]);
   const edits = useTxnEdits(label);
+  const { rulePrompt, setRulePrompt } = edits;
+  const qc = useQueryClient();
   const editsRef = useRef(edits);
   editsRef.current = edits;
 
@@ -63,21 +67,35 @@ export function RecentActivityCard({
         // The rows run to the card's edges, as list rows do.
         <View style={{ marginHorizontal: -space.card, marginBottom: -10 }}>
           {txns.map((x) => (
-            <TxnListRow
-              key={x.id}
-              row={x}
-              display={display(x.categoryId)}
-              hidden={hidden}
-              selecting={false}
-              selected={false}
-              showDate
-              hideAccount
-              merchantIsFilter={false}
-              categoryIsFilter={false}
-              accountIsFilter={false}
-              actions={actions}
-              surface="card"
-            />
+            <Fragment key={x.id}>
+              <TxnListRow
+                row={x}
+                display={display(x.categoryId)}
+                hidden={hidden}
+                selecting={false}
+                selected={false}
+                showDate
+                hideAccount
+                merchantIsFilter={false}
+                categoryIsFilter={false}
+                accountIsFilter={false}
+                actions={actions}
+                surface="card"
+              />
+              {/* After a category change, as under the row on the transactions list. */}
+              {rulePrompt?.txId === x.id ? (
+                <CreateRuleBar
+                  merchantText={rulePrompt.merchantText}
+                  categoryLabel={label(rulePrompt.category)}
+                  onCreate={() => {
+                    const seed = { merchantText: rulePrompt.merchantText, category: rulePrompt.category };
+                    setRulePrompt(null);
+                    openRuleSheet(seed, () => void qc.invalidateQueries({ queryKey: ["transactions"] }));
+                  }}
+                  onDismiss={() => setRulePrompt(null)}
+                />
+              ) : null}
+            </Fragment>
           ))}
         </View>
       )}

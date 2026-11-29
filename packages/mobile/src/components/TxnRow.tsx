@@ -22,10 +22,14 @@ function TxnRowBase({
   accessibilityActions,
   onAccessibilityAction,
   surface = "canvas",
+  menuOnHold,
 }: {
   row: TxnQueryRow;
   display: CategoryDisplay;
   onPress?: (row: TxnQueryRow) => void;
+  /** Inside a long-press menu: a hold never ends in a tap, so letting go
+   * between the hold and the menu appearing can't open the details sheet. */
+  menuOnHold?: boolean;
   /** Part of the props so the memoized row re-renders when amounts hide. */
   hidden: boolean;
   /** Selection: a check circle before the medallion. */
@@ -72,6 +76,8 @@ function TxnRowBase({
   return (
     <Pressable
       onPress={onPress ? () => onPress(row) : undefined}
+      onLongPress={menuOnHold ? () => {} : undefined}
+      delayLongPress={menuOnHold ? 350 : undefined}
       style={({ pressed }) => [
         styles.row,
         { backgroundColor: selected ? t.brandSofter : pressed ? t.canvasSunken : surface === "card" ? "transparent" : t.canvas },

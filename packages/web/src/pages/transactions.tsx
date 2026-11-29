@@ -1033,6 +1033,7 @@ export function Transactions() {
         open={detailTx !== null}
         tx={detailTx}
         onClose={() => setDetailTx(null)}
+        onRuleChanged={() => setRefreshKey((k) => k + 1)}
         onSaved={(patch) => {
           if (!detailTx) return;
           patchTx(detailTx.id, {

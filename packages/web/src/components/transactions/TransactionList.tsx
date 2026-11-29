@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, Pencil, Search, X, DollarSign, Banknote } from 'lucide-react';
 import { api } from '../../lib/api';
 import { cn, formatStoredDay } from '../../lib/utils';
@@ -59,7 +59,8 @@ export function CreateRuleBar({
 }) {
   const displayOf = useCategoryDisplay();
   return (
-    <div className="flex items-center gap-3 bg-[var(--ui-brand-softer)] px-4 py-2.5 text-[12.5px] sm:px-5">
+    // Rounded at the foot when it is a card's last child, so it stays inside the card.
+    <div className="flex items-center gap-3 bg-[var(--ui-brand-softer)] px-4 py-2.5 text-[12.5px] last:rounded-b-ui-xl sm:px-5">
       {/* The action sits right after the question it answers, not across the bar. */}
       <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-content-muted">
@@ -69,7 +70,7 @@ export function CreateRuleBar({
         <button
           type="button"
           onClick={onCreate}
-          className="touch-target-inline inline-flex shrink-0 items-center gap-1 font-semibold text-[rgb(var(--ui-brand-ink))] hover:underline"
+          className="ui-focus touch-target-inline inline-flex shrink-0 items-center gap-1 rounded-ui-sm font-semibold text-[rgb(var(--ui-brand-ink))] hover:underline"
         >
           Create rule <ArrowRight size={13} aria-hidden />
         </button>
@@ -78,7 +79,7 @@ export function CreateRuleBar({
         type="button"
         onClick={onDismiss}
         aria-label="Dismiss"
-        className="touch-target-inline grid shrink-0 place-items-center text-content-muted hover:text-content"
+        className="ui-focus touch-target-inline grid shrink-0 place-items-center rounded-ui-sm text-content-muted hover:text-content"
       >
         <X size={13} />
       </button>
@@ -412,6 +413,8 @@ export function TransactionList({
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [total, setTotal] = useState(0);
   const [createRulePrompt, setCreateRulePrompt] = useState<{ txId: string; merchantText: string; category: string } | null>(null);
+  // The "Moved to" toast: one at a time, and gone once its rule sheet opens.
+  const movedToast = useRef<(() => void) | null>(null);
   const [detailTx, setDetailTx] = useState<Transaction | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -503,7 +506,8 @@ export function TransactionList({
                 setEditError("Couldn't undo. Try again.");
               }
             };
-            toast({
+            movedToast.current?.();
+            movedToast.current = toast({
               tone: 'positive',
               title: `Moved to ${displayOf({ categoryId: newCatId }).label}`,
               duration: 6000,
@@ -684,6 +688,7 @@ export function TransactionList({
                       merchantText={createRulePrompt.merchantText}
                       category={createRulePrompt.category}
                       onCreate={() => {
+                        movedToast.current?.();
                         onCreateRule?.({ merchantText: createRulePrompt.merchantText, category: createRulePrompt.category });
                         setCreateRulePrompt(null);
                       }}
@@ -740,6 +745,7 @@ export function TransactionList({
         open={detailTx !== null}
         tx={detailTx}
         onClose={() => setDetailTx(null)}
+        onRuleChanged={() => onDataChanged?.()}
         onSaved={(patch) => {
           if (!detailTx) return;
           const id = detailTx.id;

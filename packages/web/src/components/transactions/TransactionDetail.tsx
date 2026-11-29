@@ -3,11 +3,12 @@ import { api } from '../../lib/api';
 import { useAccountsIndex } from '../../lib/use-accounts-index';
 import { cn, formatStoredDate } from '../../lib/utils';
 import { HIDDEN_AMOUNT, isAmountsHidden } from '../../lib/hide-amounts';
-import { HiddenAmount, Badge, Button, Field, Modal, Textarea } from '../uikit';
+import { HiddenAmount, Badge, Button, Field, Modal, Textarea, useToast } from '../uikit';
 import { InstIcon } from '../common/InstIcon';
 import { CategoryPicker } from '../common/CategoryPicker';
 import { MerchantNameInput } from './MerchantNameInput';
 import { useCategoryDisplay } from '../../lib/taxonomy';
+import { RulesPanel } from '../rules/RulesPanel';
 
 // ---------------------------------------------------------------------------
 // TransactionDetail — modal opened by clicking a transaction row. Merchant,
@@ -43,12 +44,17 @@ function longDate(iso: string): string {
   return formatStoredDate(iso, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 }
 
-export function TransactionDetail({ open, tx, onClose, onSaved }: {
+export function TransactionDetail({ open, tx, onClose, onSaved, onRuleChanged }: {
   open: boolean;
   tx: DetailTx | null;
   onClose: () => void;
   onSaved: (patch: { merchantName?: string; categoryId?: string; notes?: string; excluded?: boolean }) => void;
+  /** A rule made from the save's "Create rule" was saved or applied. */
+  onRuleChanged?: () => void;
 }) {
+  const toast = useToast();
+  // A new category can become a rule for the merchant, offered from the save's toast.
+  const [ruleSeed, setRuleSeed] = useState<{ merchantText: string; category: string } | null>(null);
   const [merchant, setMerchant] = useState('');
   // Holds the category ID (uuid) — the server dual-accepts it in `category`.
   const [category, setCategory] = useState('');
@@ -102,6 +108,17 @@ export function TransactionDetail({ open, tx, onClose, onSaved }: {
         ...(body.excluded !== undefined ? { excluded: body.excluded } : {}),
       });
       onClose();
+      if (body.category) {
+        const seed = { merchantText: body.merchantName ?? (tx.merchantName || tx.name), category: body.category };
+        const label = displayOf({ categoryId: body.category }).label;
+        toast({
+          tone: 'positive',
+          title: `Moved to ${label}`,
+          description: `Always categorize \u201c${seed.merchantText}\u201d as ${label}?`,
+          duration: 6000,
+          action: { label: 'Create rule', onClick: () => setRuleSeed(seed) },
+        });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Save failed');
     } finally {
@@ -113,75 +130,78 @@ export function TransactionDetail({ open, tx, onClose, onSaved }: {
   const isIncome = amount < 0;
 
   return (
-    <Modal
-      open={open && tx !== null}
-      onClose={onClose}
-      title="Transaction details"
-      footer={
-        <>
-          <Button variant="neutral" size="sm" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button variant="primary" size="sm" onClick={() => void handleSave()} loading={saving}>
-            {saving ? 'Saving…' : 'Save'}
-          </Button>
-        </>
-      }
-    >
-      {tx && (
-        <div className="space-y-5">
-          {/* Read-only stack */}
-          <div>
-            <div className="flex items-center gap-2.5">
-              <span className={cn('font-editorial text-[28px] font-extrabold tracking-[-0.02em] ui-tnum', isIncome && !isAmountsHidden() && 'text-positive')}>
-                {isAmountsHidden() ? <HiddenAmount /> : `${isIncome ? '+' : ''}${formatCurrencyExact(Math.abs(amount))}`}
-              </span>
-              {tx.pending === 1 && <Badge tone="neutral">Pending</Badge>}
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 text-[13px] text-content-muted">
-              <span className="ui-tnum">{longDate(tx.date)}</span>
-              {!acct && tx.accountName && <span>{tx.accountName}</span>}
-            </div>
-            {acct && (
-              <div className="mt-2 flex items-center gap-2">
-                <InstIcon institution={acct.institution} isManual={acct.isManual} size="sm" />
-                <span className="min-w-0 truncate text-[13px] text-content-muted">
-                  {acct.institution}, {acct.name}{acct.mask ? ` ••${acct.mask}` : ''}
+    <>
+      <Modal
+        open={open && tx !== null}
+        onClose={onClose}
+        title="Transaction details"
+        footer={
+          <>
+            <Button variant="neutral" size="sm" onClick={onClose} disabled={saving}>Cancel</Button>
+            <Button variant="primary" size="sm" onClick={() => void handleSave()} loading={saving}>
+              {saving ? 'Saving…' : 'Save'}
+            </Button>
+          </>
+        }
+      >
+        {tx && (
+          <div className="space-y-5">
+            {/* Read-only stack */}
+            <div>
+              <div className="flex items-center gap-2.5">
+                <span className={cn('font-editorial text-[28px] font-extrabold tracking-[-0.02em] ui-tnum', isIncome && !isAmountsHidden() && 'text-positive')}>
+                  {isAmountsHidden() ? <HiddenAmount /> : `${isIncome ? '+' : ''}${formatCurrencyExact(Math.abs(amount))}`}
                 </span>
+                {tx.pending === 1 && <Badge tone="neutral">Pending</Badge>}
               </div>
-            )}
-            <div className="mt-1.5 text-[12px] text-content-muted">
-              Original description: <span className="text-content-secondary">{tx.name}</span>
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 text-[13px] text-content-muted">
+                <span className="ui-tnum">{longDate(tx.date)}</span>
+                {!acct && tx.accountName && <span>{tx.accountName}</span>}
+              </div>
+              {acct && (
+                <div className="mt-2 flex items-center gap-2">
+                  <InstIcon institution={acct.institution} isManual={acct.isManual} size="sm" />
+                  <span className="min-w-0 truncate text-[13px] text-content-muted">
+                    {acct.institution}, {acct.name}{acct.mask ? ` ••${acct.mask}` : ''}
+                  </span>
+                </div>
+              )}
+              <div className="mt-1.5 text-[12px] text-content-muted">
+                Original description: <span className="text-content-secondary">{tx.name}</span>
+              </div>
             </div>
-          </div>
 
-          {/* Editable fields */}
-          <Field label="Merchant">
-            <MerchantNameInput
-              value={merchant}
-              onChange={setMerchant}
-              placeholder={tx?.name ?? 'Merchant name'}
-            />
-          </Field>
-          <Field label="Category">
-            <CategoryPicker
-              variant="field"
-              value={category}
-              currentLabel={displayOf(tx).label}
-              onChange={setCategory}
-            />
-          </Field>
-          <Field label="Notes">
-            <Textarea
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              maxLength={2000}
-              placeholder="Add a note…"
-            />
-          </Field>
-          <ExcludeToggle checked={excluded} onChange={setExcluded} />
-          {error && <p className="text-[12.5px] font-medium text-negative">{error}</p>}
-        </div>
-      )}
-    </Modal>
+            {/* Editable fields */}
+            <Field label="Merchant">
+              <MerchantNameInput
+                value={merchant}
+                onChange={setMerchant}
+                placeholder={tx?.name ?? 'Merchant name'}
+              />
+            </Field>
+            <Field label="Category">
+              <CategoryPicker
+                variant="field"
+                value={category}
+                currentLabel={displayOf(tx).label}
+                onChange={setCategory}
+              />
+            </Field>
+            <Field label="Notes">
+              <Textarea
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                maxLength={2000}
+                placeholder="Add a note…"
+              />
+            </Field>
+            <ExcludeToggle checked={excluded} onChange={setExcluded} />
+            {error && <p className="text-[12.5px] font-medium text-negative">{error}</p>}
+          </div>
+        )}
+      </Modal>
+      <RulesPanel open={ruleSeed !== null} seed={ruleSeed} onClose={() => setRuleSeed(null)} onChanged={() => onRuleChanged?.()} />
+    </>
   );
 }
 

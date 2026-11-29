@@ -8,6 +8,7 @@ import { formatCurrencyExact, formatStoredDate } from "@/lib/format";
 import { useAmountsHidden } from "@/lib/hide-amounts";
 import { useCategoryDisplay } from "@/lib/taxonomy";
 import { heldTransaction, updateHeldTransaction } from "@/lib/txn-store";
+import { openRuleSheet } from "@/lib/txn-sheets";
 import { space, themedStyles, type, useTheme } from "@/theme";
 import { committed, failed } from "@/ui/feedback";
 import { Divider, FieldRow, formStyles, Group, NavRow, SectionHeader, SheetBar, SheetHero } from "@/ui/Form";
@@ -78,7 +79,12 @@ function Detail({ tx }: { tx: NonNullable<ReturnType<typeof heldTransaction>> })
       ...(body.notes !== undefined ? { notes: tx.notes ?? "" } : {}),
       ...(body.excluded !== undefined ? { excluded: tx.excludedAt != null } : {}),
     };
-    committed("Transaction updated", () => {
+    // A new category can become a rule for the merchant, as on the list.
+    const newCategory = body.category;
+    const rule = newCategory
+      ? { label: "Create rule", onPress: () => openRuleSheet({ merchantText: trimmed || tx.name, category: newCategory }, () => void qc.invalidateQueries({ queryKey: ["transactions"] })) }
+      : undefined;
+    committed(newCategory ? `Moved to ${displayOf(newCategory).label}` : "Transaction updated", () => {
       txnApi
         .update(tx.id, before)
         .then(() => {
@@ -87,7 +93,7 @@ function Detail({ tx }: { tx: NonNullable<ReturnType<typeof heldTransaction>> })
           committed("Change undone");
         })
         .catch(() => failed("Couldn't undo. Try again."));
-    });
+    }, rule);
   };
 
   if (picking) {

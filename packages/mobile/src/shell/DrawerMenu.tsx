@@ -2,7 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import * as WebBrowser from "expo-web-browser";
 import { SymbolView, type SFSymbol } from "expo-symbols";
 import { Fragment, useRef, useState } from "react";
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+// Gesture Handler's, not React Native's: a swipe to close the menu that starts
+// on a row cancels the row's press, so it never opens that page.
+import { Pressable } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { authApi, billingApi } from "@/api/auth";
 import { useAuth } from "@/auth/AuthProvider";

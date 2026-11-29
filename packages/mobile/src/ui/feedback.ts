@@ -7,11 +7,11 @@ import { showToast } from "./Toast";
 // shows its own error inline instead (see the conventions doc).
 
 /** A reversible change landed. `undo` adds the toast's Undo when the API can reverse it. */
-export function committed(title: string, undo?: () => void) {
+export function committed(title: string, undo?: () => void, secondary?: { label: string; onPress: () => void }) {
   // Every committed change is data the web pages may show.
   markWebStale();
   Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  showToast({ tone: "positive", title, duration: undo ? 6000 : 4000, action: undo ? { label: "Undo", onPress: undo } : undefined });
+  showToast({ tone: "positive", title, duration: undo || secondary ? 6000 : 4000, action: undo ? { label: "Undo", onPress: undo } : undefined, secondary });
 }
 
 /** A background action failed. */
