@@ -42,12 +42,14 @@ export default function TabStack({ segment }: { segment: string }) {
         <Stack.Screen name="transactions" options={{ title: "Transactions" }} />
         <Stack.Screen name="spending" options={{ title: "Spending" }} />
         <Stack.Screen name="insights" options={{ title: "Actions" }} />
+        <Stack.Screen name="suggestions" options={{ title: "Suggestions" }} />
         <Stack.Screen name="accounts/index" options={{ title: "Accounts" }} />
         <Stack.Screen name="accounts/[id]" options={{ title: "" }} />
         <Stack.Screen name="goals/index" options={{ title: "Goals" }} />
         <Stack.Screen name="goals/[id]" options={{ title: "" }} />
         <Stack.Screen name="financial-level/index" options={{ title: "Financial journey" }} />
-        <Stack.Screen name="financial-level/[step]" options={{ title: "" }} />
+        <Stack.Screen name="scenarios/index" options={{ title: "Financial scenarios" }} />
+        <Stack.Screen name="scenarios/[id]" options={{ title: "" }} />
         <Stack.Screen name="profile/index" options={{ title: "Profile" }} />
         <Stack.Screen name="profile/[section]" options={{ title: "" }} />
         <Stack.Screen name="chat/index" options={{ title: "" }} />
@@ -82,9 +84,11 @@ export default function TabStack({ segment }: { segment: string }) {
                   ? (route.params as { compact?: string } | undefined)?.compact
                     ? [0.5, 1]
                     : [1]
-                  : name === "journey-why" || name === "holding"
+                  : name === "holding"
                     ? [0.6, 1]
-                    : [0.75, 1],
+                    : name === "scenario-versions"
+                      ? [0.5, 1]
+                      : [0.75, 1],
               sheetGrabberVisible: true,
               sheetCornerRadius: SHEET_RADIUS,
               contentStyle: { backgroundColor: t.canvas },

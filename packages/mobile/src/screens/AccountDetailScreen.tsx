@@ -1,4 +1,5 @@
 import { MenuView, type NativeActionEvent } from "@react-native-menu/menu";
+import { SurfacePanels } from "@/components/suggestions/SurfacePanels";
 import { accountTypeLabel } from "@web/lib/account-types";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { router, Stack, useFocusEffect } from "expo-router";
@@ -53,6 +54,7 @@ export default function AccountDetailScreen({ id, edit }: { id: string; edit: bo
   const plaid = usePlaidPhase();
   const items = useItems();
   const found = items.data ? findAccount(items.data.items, id) : null;
+  // What the plan writer suggests about this account, each with its Yes and No.
   const all = useMemo(() => (items.data?.items ?? []).flatMap((i) => i.accounts.map((a) => ({ a, item: i }))), [items.data]);
 
   const history = useQuery({ queryKey: ["account-history", id], queryFn: () => accountsApi.history(id) });
@@ -236,6 +238,8 @@ export default function AccountDetailScreen({ id, edit }: { id: string; edit: bo
           />
         ) : null}
         {estimateCopy ? <Banner tone={estimateCopy.tone} title={estimateCopy.title} body={estimateCopy.body} /> : null}
+        {/* This account's suggestions, shown directly: a detail screen has no mode to switch. */}
+        <SurfacePanels surface="accounts" entityIds={[id]} />
 
         {/* Hero: the balance and its history. */}
         <TrendCard

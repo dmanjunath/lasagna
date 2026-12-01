@@ -1,4 +1,5 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { SuggestionModeBar } from "@/components/suggestions/SuggestionMode";
 import * as Haptics from "expo-haptics";
 import { Stack, useFocusEffect } from "expo-router";
 import { SymbolView } from "expo-symbols";
@@ -13,6 +14,7 @@ import { useActionVerbs } from "@/components/actions/useActionVerbs";
 import { RecentActivityCard } from "@/components/home/RecentActivityCard";
 import { BreakdownCard, type Side } from "@/components/spending/BreakdownCard";
 import { CashflowChart } from "@/components/spending/CashflowChart";
+import { SuggestionsPill } from "@/components/suggestions/SuggestionsPill";
 import { FilterChips } from "@/components/transactions/FilterChips";
 import { FiltersButton, ScopePills, useControlScale } from "@/components/transactions/ScopeRow";
 import { spendingActions } from "@/lib/actions";
@@ -290,7 +292,9 @@ export default function SpendingScreen({ query, root }: { query?: string; root: 
           />
           {!onlyPeriod && largeText ? <View style={styles.stepperRow}>{stepper}</View> : null}
           <FilterChips chips={chips} onChange={clearOrSet} />
+          <SuggestionsPill surface="transactions" accessibilityLabel="show them" onPress={() => openPath("/transactions?hasSuggestion=true")} />
         </View>
+        <SuggestionModeBar surface="categories" />
 
         {!summary.data && summary.isPending ? (
           <>

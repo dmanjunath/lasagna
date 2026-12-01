@@ -32,6 +32,7 @@ const SYMBOLS: Record<string, SFSymbol> = {
   parking_tolls: "parkingsign",
   auto_maintenance: "wrench.adjustable",
   home_improvement: "hammer",
+  rental_property: "building.2",
   internet_phone: "wifi",
   coffee_shops: "cup.and.saucer",
   clothing: "tshirt",

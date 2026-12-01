@@ -4,6 +4,7 @@ import { SymbolView } from "expo-symbols";
 import { Fragment } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useItems } from "@/api/accounts";
+import { HoldingClassCard } from "@/components/portfolio/HoldingClassCard";
 import { portfolioApi } from "@/api/portfolio";
 import { formatMoney } from "@/lib/format";
 import { useAmountsHidden } from "@/lib/hide-amounts";
@@ -44,6 +45,7 @@ export default function HoldingSheet({ symbol, label, name }: { symbol: string; 
           title={name ?? label}
           figure={q.data ? formatMoney(q.data.totalValue ?? 0, true) : undefined}
         />
+        <HoldingClassCard symbol={symbol} />
         {q.isPending ? (
           <Card style={{ gap: 12 }}>
             <Skeleton width="50%" height={16} />

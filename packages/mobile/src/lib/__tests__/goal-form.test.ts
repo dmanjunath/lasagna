@@ -1,9 +1,12 @@
+import { goalPrefill } from "@web/lib/goal-prefill";
+import { presetFor } from "../goals";
 import {
   EMPTY_CONTEXT,
   decimal2,
   draftFromDetails,
   emptyDraft,
   monthlyPace,
+  newGoalSeed,
   plainFieldErrors,
   resolveDraft,
   type GoalFormContext,
@@ -99,4 +102,14 @@ test("monthly pace to reach a target by its date", () => {
   expect(monthlyPace(12000, 0, "2027-11-22", NOW)).toEqual({ amount: 1000, by: "November 2027" });
   expect(monthlyPace(12000, 12000, "2027-11-22", NOW)).toBeNull();
   expect(monthlyPace(12000, 0, null, NOW)).toBeNull();
+});
+
+// A scenario's "Add goal" row opens New goal with the goal's kind, name, monthly amount, target and date.
+test("a New goal link's name, monthly amount, target and date seed the form", () => {
+  const prefill = goalPrefill("?kind=home_purchase&name=House+down+payment&monthly=1500&target=120000&by=2029-03");
+  // A home describes itself, so the scenario's own target opens it on a plain target.
+  expect(newGoalSeed(presetFor(prefill.kind), prefill)).toEqual({ name: "House down payment", monthly: "1500", target: "120000", deadline: "2029-03-31", plainKinds: ["home_purchase"] });
+  // Without them the kind's own name, no plan, and the kind's own fields.
+  expect(newGoalSeed(presetFor("home_purchase"), goalPrefill("?kind=home_purchase"))).toEqual({ name: "Home Purchase", monthly: "", target: "", deadline: "", plainKinds: [] });
+  expect(newGoalSeed(undefined, {})).toEqual({ name: "", monthly: "", target: "", deadline: "", plainKinds: [] });
 });

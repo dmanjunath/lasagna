@@ -2,9 +2,9 @@ import { pushInTab } from "./navigation";
 
 // The account sheets, opened inside the current tab's stack.
 
-/** The Edit account sheet over an account. */
-export function openAccountEdit(id: string) {
-  pushInTab(`/account-edit?id=${encodeURIComponent(id)}`);
+/** The Edit account sheet over an account, optionally scrolled to a section ("carry": How you pay this card). */
+export function openAccountEdit(id: string, focus?: "carry") {
+  pushInTab(`/account-edit?id=${encodeURIComponent(id)}${focus ? `&focus=${focus}` : ""}`);
 }
 
 /** The Add account sheet, optionally on a form already typed and linked (?add=loan:mortgage&link=id). */

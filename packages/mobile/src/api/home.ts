@@ -1,5 +1,5 @@
 import type { ApiActionRow } from "@web/lib/action-rows";
-import type { AccountFacts, FinancialPath } from "@web/lib/api";
+import type { AccountFacts, DoneAction, FinancialPath } from "@web/lib/api";
 import type { SpendingSummary } from "@/lib/home";
 import { viewerTimeZone } from "@/lib/format";
 import { patch, post, request } from "./client";
@@ -59,6 +59,8 @@ export const insightsApi = {
   acted: (id: string) => post<{ ok: boolean }>(`/insights/${id}/acted`),
   snooze: (id: string, hours: number) => post<{ ok: boolean }>(`/insights/${id}/snooze`, { hours }),
   dismiss: (id: string) => post<{ ok: boolean }>(`/insights/${id}/dismiss`),
+  /** The actions marked done that serve a journey stage, newest first. */
+  done: () => request<{ insights: DoneAction[] }>("/insights/done"),
   /** Runs the model. Costs money, so only on an explicit press. */
   generate: () => post<{ ok: boolean; generated: number }>("/insights/generate"),
   /** Redoes the detected savings. Paid and throttled (429), so only beside generate on an explicit, confirmed press. */
@@ -67,6 +69,9 @@ export const insightsApi = {
 
 export const pathApi = {
   get: () => request<FinancialPath>("/financial-path"),
-  mark: (stepId: string, status: "pending" | "done" | "not_applicable") =>
-    patch<FinancialPath>(`/financial-path/steps/${encodeURIComponent(stepId)}`, { status }),
+  mark: (stageKey: string, status: "pending" | "done") =>
+    patch<FinancialPath>(`/financial-path/steps/${encodeURIComponent(stageKey)}`, { status }),
+  /** Tick a Protection item (its bare name, "will"), or take the tick away. */
+  protection: (item: string, done: boolean) =>
+    patch<FinancialPath>(`/financial-path/protection/${encodeURIComponent(item)}`, { done }),
 };

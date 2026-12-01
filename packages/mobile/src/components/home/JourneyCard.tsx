@@ -5,7 +5,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { useTheme as useDesign } from "@/design";
 import { hasRoleColor } from "@/design/tint";
 import { maskCurrencyInText, useAmountsHidden } from "@/lib/hide-amounts";
-import { currentStep, journeySummary, stepDetail, type LevelState } from "@/lib/journey";
+import { currentStage, journeySummary, stageMarkControl, stageProgress, type LevelState } from "@/lib/journey";
 import { figures, type Palette, themedStyles, type, useTheme, weight } from "@/theme";
 import { Button } from "@/ui/Button";
 import { Card, CardHeader } from "@/ui/Card";
@@ -19,22 +19,23 @@ export function JourneyCard({
   onAllSteps,
   onHelp,
   onDid,
-  onSetAside,
   onSetupProfile,
+  canMark,
 }: {
   path: FinancialPath | undefined;
   loading: boolean;
   onAllSteps: () => void;
   onHelp: () => void;
   onDid: () => Promise<void>;
-  onSetAside: () => Promise<void>;
   onSetupProfile: () => void;
+  /** False for a demo account, which is refused every write. */
+  canMark: boolean;
 }) {
   const t = useTheme();
   useAmountsHidden(); // step copy carries amounts
-  const [busy, setBusy] = useState<null | "done" | "not_applicable">(null);
+  const [busy, setBusy] = useState(false);
   const wash = `radial-gradient(95% 80% at 0% 8%, ${t.brandSofter}, transparent 60%)`;
-  const total = path?.steps.length ?? 0;
+  const total = path?.stages.length ?? 0;
   const header = (
     <CardHeader
       title="Financial journey"
@@ -53,7 +54,7 @@ export function JourneyCard({
     );
   }
 
-  const step = currentStep(path);
+  const step = currentStage(path);
   if (!path || !step) {
     return (
       <Card wash={wash} style={{ gap: 12 }}>
@@ -67,66 +68,49 @@ export function JourneyCard({
   }
 
   const s = journeySummary(path);
-  const isComplete = step.status === "complete";
-  const pct = Math.max(0, Math.min(100, Math.round(step.progress || 0)));
-  const detail = stepDetail(step);
-  const run = async (kind: "done" | "not_applicable", fn: () => Promise<void>) => {
-    setBusy(kind);
+  const progress = stageProgress(step);
+  const canTick = canMark && stageMarkControl(step) === "mark";
+  const markDone = async () => {
+    setBusy(true);
     try {
-      await fn();
+      await onDid();
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
   return (
     <Card wash={wash} style={{ gap: 16 }}>
       {header}
-      <View style={styles.level} accessible accessibilityLabel={`Step ${s.allComplete ? s.total : step.order} of ${s.total}`}>
-        <Text style={[styles.numeral, { color: t.brandInk }]}>{s.allComplete ? s.total : step.order}</Text>
+      <View style={styles.level} accessible accessibilityLabel={`Step ${step.order} of ${s.total}`}>
+        <Text style={[styles.numeral, { color: t.brandInk }]}>{step.order}</Text>
         <Text style={[styles.of, { color: t.contentMuted }]}>of {s.total}</Text>
       </View>
-      {s.allComplete ? <Text style={[styles.body, { color: t.contentSecondary }]}>Every layer of the stack is cleared.</Text> : null}
 
-      {path.steps.length > 0 ? (
-        <View style={{ gap: 10 }}>
-          <Rail states={s.states} />
-          <View style={styles.legend}>
-            <Legend state="done" label={`${s.done} done`} />
-            {!s.allComplete ? <Legend state="current" label="You are here" /> : null}
-            {s.ongoing > 0 ? <Legend state="ongoing" label={`${s.ongoing} ongoing`} /> : null}
-            {s.future > 0 ? <Legend state="future" label={`${s.future} ahead`} /> : null}
-          </View>
+      <View style={{ gap: 10 }}>
+        <Rail states={s.states} />
+        <View style={styles.legend}>
+          <Legend state="done" label={`${s.done} done`} />
+          {s.hasCurrent ? <Legend state="current" label="You are here" /> : null}
+          {s.ongoing > 0 ? <Legend state="ongoing" label={`${s.ongoing} ongoing`} /> : null}
+          {s.future > 0 ? <Legend state="future" label={`${s.future} ahead`} /> : null}
         </View>
-      ) : null}
+      </View>
 
-      {!s.allComplete ? (
-        <View style={[styles.focus, { borderTopColor: t.line }]}>
-          <Text style={[styles.stepTitle, { color: t.content }]}>{maskCurrencyInText(step.title)}</Text>
-          {step.subtitle ? <Text style={[styles.subtitle, { color: t.contentMuted }]}>{maskCurrencyInText(step.subtitle)}</Text> : null}
-          {step.description ? <Text style={[styles.body, { color: t.contentSecondary }]}>{maskCurrencyInText(step.description)}</Text> : null}
-          {!isComplete && pct > 0 ? (
-            <View style={{ gap: 8, marginTop: 4 }}>
-              <Track pct={pct} color={t.brand} />
-              {detail ? <Text style={[styles.detail, { color: t.contentMuted }]}>{maskCurrencyInText(detail)}</Text> : null}
-            </View>
-          ) : null}
-          <View style={styles.buttons}>
-            <Button title="Walk me through this" onPress={onHelp} disabled={busy !== null} />
-            {/* Only where a tick decides anything: a measured step completes itself. */}
-            {step.target === null ? (
-              <Button title="Mark done" variant="secondary" loading={busy === "done"} disabled={busy !== null} onPress={() => void run("done", onDid)} />
-            ) : null}
-            <Button
-              title="Not applicable to me"
-              variant="plain"
-              loading={busy === "not_applicable"}
-              disabled={busy !== null}
-              onPress={() => void run("not_applicable", onSetAside)}
-            />
+      <View style={[styles.focus, { borderTopColor: t.line }]}>
+        <Text style={[styles.stepTitle, { color: t.content }]}>{maskCurrencyInText(step.title)}</Text>
+        {step.subtitle ? <Text style={[styles.subtitle, { color: t.contentMuted }]}>{maskCurrencyInText(step.subtitle)}</Text> : null}
+        {progress ? (
+          <View style={{ gap: 8, marginTop: 4 }}>
+            <Track pct={progress.pct} color={t.brand} />
+            {progress.label ? <Text style={[styles.detail, { color: t.contentMuted }]}>{maskCurrencyInText(progress.label)}</Text> : null}
           </View>
+        ) : null}
+        <View style={styles.buttons}>
+          <Button title="Walk me through this" onPress={onHelp} />
+          {canTick ? <Button title="Mark done" variant="secondary" loading={busy} disabled={busy} onPress={() => void markDone()} /> : null}
         </View>
-      ) : null}
+      </View>
     </Card>
   );
 }

@@ -152,7 +152,7 @@ test("filtersToParams sets every key, so a cleared filter leaves the route", () 
   const p = filtersToParams({ ...EMPTY_FILTERS, categories: ["a", "b"] });
   expect(p.categories).toBe("a,b");
   expect("search" in p && p.search === undefined).toBe(true);
-  expect(Object.keys(p)).toHaveLength(18);
+  expect(Object.keys(p)).toHaveLength(19);
   expect("direction" in p && p.direction === undefined).toBe(true);
 });
 
@@ -336,4 +336,18 @@ describe("category references from a link (M-6)", () => {
     expect(resolveCategoryRefs(["Groceries", ID, "nope"], groups)).toEqual([ID]);
     expect(resolveCategoryRefs(["nope"], groups)).toEqual([]);
   });
+});
+
+test("Has a suggestion round-trips through the link, the route and the query, and shows as a chip", () => {
+  const f = filtersFromQuery("hasSuggestion=true");
+  expect(f.hasSuggestion).toBe(true);
+  expect(filtersToSearchParams(f)).toBe("hasSuggestion=true");
+  expect(filtersToParams(f).hasSuggestion).toBe("true");
+  expect(filtersToParams(EMPTY_FILTERS).hasSuggestion).toBeUndefined();
+  expect(filtersToQuery(f).hasSuggestion).toBe(true);
+  expect(filtersToQuery(EMPTY_FILTERS).hasSuggestion).toBeUndefined();
+  expect(hasActiveFilters(f)).toBe(true);
+  const chip = filterChips(f, [], []).find((c) => c.key === "suggestion");
+  expect(chip?.label).toBe("Has a suggestion");
+  expect(hasActiveFilters(chip!.next)).toBe(false);
 });

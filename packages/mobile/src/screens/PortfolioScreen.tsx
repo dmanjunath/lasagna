@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { SuggestionModeBar } from "@/components/suggestions/SuggestionMode";
 import { useQuery } from "@tanstack/react-query";
 import { useFocusEffect } from "expo-router";
 import { SymbolView } from "expo-symbols";
@@ -291,6 +292,7 @@ export default function PortfolioScreen() {
   return (
     <>
       <ScreenScroll title="Portfolio" refreshing={pulling} onRefresh={() => void onPull()}>
+        <SuggestionModeBar surface="portfolio" />
         {body}
       </ScreenScroll>
     </>

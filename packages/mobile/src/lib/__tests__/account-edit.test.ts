@@ -1,5 +1,5 @@
 import { createBody, EMPTY_ADD_FORM, formForType, friendlyAddError } from "../add-account";
-import { editFormFrom, loanFacts, loanTypeOf, savePlan, typeOptionsFor } from "../account-edit";
+import { CARRY_CHOICES, editFormFrom, loanFacts, loanTypeOf, savePlan, typeOptionsFor } from "../account-edit";
 import type { ItemAccount } from "../account-list";
 import { ADD_FORMS } from "../add-account";
 
@@ -137,4 +137,29 @@ test("add: deep link types, create bodies, error words", () => {
   expect(createBody(other, { ...EMPTY_ADD_FORM, name: "Car" }).balance).toBe(0);
   expect(friendlyAddError("apr must be a number between 0 and 99.99")).toBe("Enter a rate between 0 and 99.99.");
   expect(friendlyAddError("boom")).toBe("We couldn't add this account. Try again.");
+});
+
+test("a card's two-way carry answer: seeded from the Debt page's row, sent only when changed", () => {
+  const card = { ...base, apr: "19.99" };
+  const none = editFormFrom(card, { interestRate: 19.99, minimumPayment: 25, paidInFullMonthly: false, carriesBalanceByUser: false });
+  expect(none.carryAnswer).toBe("");
+  expect(savePlan(card, false, none, none).update).not.toHaveProperty("carriesBalance");
+  expect(savePlan(card, false, { ...none, carryAnswer: "carries-balance" }, none).update).toMatchObject({
+    paidInFullMonthly: false,
+    carriesBalance: true,
+  });
+
+  const clears = editFormFrom(card, { interestRate: 19.99, minimumPayment: 25, paidInFullMonthly: true });
+  expect(clears.carryAnswer).toBe("pays-in-full");
+  expect(savePlan(card, false, { ...clears, carryAnswer: "carries-balance" }, clears).update).toMatchObject({
+    paidInFullMonthly: false,
+    carriesBalance: true,
+  });
+  expect(editFormFrom(card, { interestRate: null, minimumPayment: 0, carriesBalanceByUser: true }).carryAnswer).toBe("carries-balance");
+  expect(CARRY_CHOICES.map((c) => c.label)).toEqual(["I pay this in full each month", "I carry a balance on this card"]);
+});
+
+test("a loan is never asked how it is paid", () => {
+  const loan: ItemAccount = { ...base, type: "loan", subtype: "auto", name: "Auto Loan" };
+  expect(editFormFrom(loan, { interestRate: 6, minimumPayment: 300, paidInFullMonthly: true }).carryAnswer).toBe("");
 });

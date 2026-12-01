@@ -39,6 +39,7 @@ function AllocationBase({
   wholePct,
   label,
   ramp,
+  legend = true,
 }: {
   rows: AllocationRow[];
   /** Re-renders the amounts on a hide toggle. */
@@ -50,6 +51,8 @@ function AllocationBase({
   label: string;
   /** Colors by rank in place of the chart palette (Debt's one sauce ramp: accounts read apart without new meanings). */
   ramp?: string[];
+  /** False: the bar alone, for a caller that lists the parts its own way (the plan document's phase rows). */
+  legend?: boolean;
 }) {
   const t = useTheme();
   const d = useDesign();
@@ -84,7 +87,7 @@ function AllocationBase({
           />
         ))}
       </View>
-      <View>
+      {legend ? <View>
         {shown.map((r) => {
           const tappable = !!onPress;
           const amount = formatMoney(r.value, true);
@@ -129,7 +132,7 @@ function AllocationBase({
             </Pressable>
           );
         })}
-      </View>
+      </View> : null}
     </View>
   );
 }

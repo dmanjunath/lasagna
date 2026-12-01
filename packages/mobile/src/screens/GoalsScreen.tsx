@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { SuggestionModeBar } from "@/components/suggestions/SuggestionMode";
 import * as Haptics from "expo-haptics";
 import { Stack } from "expo-router";
 import { SymbolView } from "expo-symbols";
@@ -110,6 +111,7 @@ export default function GoalsScreen({ root }: { root: boolean }) {
       </Stack.Toolbar>
 
       <ScreenScroll title="Goals" root={root} refreshing={pulling} onRefresh={() => void onPull()}>
+        <SuggestionModeBar surface="goals" />
         {goals.isPending ? (
           <>
             <CardSkeleton lines={4} />

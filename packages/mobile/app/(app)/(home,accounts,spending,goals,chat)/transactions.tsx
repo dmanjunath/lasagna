@@ -1,4 +1,5 @@
 import type { TxnQueryRow } from "@web/lib/api";
+import { SuggestionModeBar } from "@/components/suggestions/SuggestionMode";
 import { FlashList, type FlashListRef, type ListRenderItemInfo } from "@shopify/flash-list";
 import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
@@ -439,6 +440,14 @@ export default function Transactions() {
         />
       )}
       <FilterChips chips={chips} onChange={setFilters} />
+      {noData || selecting ? null : (
+        <SuggestionModeBar
+          surface="transactions"
+          rowsInline
+          on={!!filters.hasSuggestion}
+          onChange={(on) => setFilters({ ...filtersRef.current, hasSuggestion: on ? true : undefined })}
+        />
+      )}
       {summary && summary.count > 0 ? (
         <View onLayout={(e) => setStripBottom(e.nativeEvent.layout.y + e.nativeEvent.layout.height + styles.top.paddingTop)}>
           <SummaryStrip summary={summary} kind={filters.kind} onOpenTx={openTransaction} hidden={hidden} />

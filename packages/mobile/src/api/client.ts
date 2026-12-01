@@ -2,7 +2,8 @@ import { API_URL } from "@/config";
 import { getToken } from "@/auth/token";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  /** A refusal the caller acts on by kind ("missing-version"), when the server names one. */
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
   }
 }
@@ -66,12 +67,12 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
     if (res.status === 502 || res.status === 503) {
       throw new ApiError("Server is temporarily unavailable. Please try again.", res.status);
     }
     if (res.status === 401 && token && !path.startsWith("/auth/login")) unauthorized.forEach((f) => f());
-    throw new ApiError(body.error || res.statusText || "Something went wrong.", res.status);
+    throw new ApiError(body.error || res.statusText || "Something went wrong.", res.status, body.code);
   }
   return res.json() as Promise<T>;
 }

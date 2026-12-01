@@ -6,6 +6,7 @@ import type { AccountRowData, ValueSource } from "@/lib/account-list";
 import { formatMoney } from "@/lib/format";
 import { icon, radius, space, themedStyles, type, useTheme, weight } from "@/theme";
 import { CategoryMedallion } from "@/components/CategoryMedallion";
+import { SuggestionTag } from "@/components/suggestions/SuggestionTag";
 import { InstIcon } from "./InstIcon";
 import { pressFeedback } from "@/ui/press";
 
@@ -67,7 +68,20 @@ export function rowAmount(r: Pick<AccountRowData, "value" | "negative" | "owed">
  * line of what it is, the balance, and where the value came from. The whole
  * row opens the account.
  */
-function AccountRowBase({ row, onPress, hideIcon, hidden }: { row: AccountRowData; onPress: (id: string) => void; hideIcon?: boolean; hidden: boolean }) {
+function AccountRowBase({
+  row,
+  onPress,
+  hideIcon,
+  hidden,
+  suggestion,
+}: {
+  row: AccountRowData;
+  onPress: (id: string) => void;
+  hideIcon?: boolean;
+  hidden: boolean;
+  /** A pending suggestion's question on this account ("Paid in full?"), answered on its page. */
+  suggestion?: string;
+}) {
   const t = useTheme();
   const stacked = useWindowDimensions().fontScale > 1.3;
   const a = row.account;
@@ -90,7 +104,7 @@ function AccountRowBase({ row, onPress, hideIcon, hidden }: { row: AccountRowDat
     <Pressable
       onPress={() => onPress(a.id)}
       accessibilityRole="button"
-      accessibilityLabel={[row.name, amount, row.owed ? "owed" : null, meta, ...row.badges, frozen ? "Frozen" : null, row.estimating ? "Estimating value" : null]
+      accessibilityLabel={[row.name, amount, row.owed ? "owed" : null, meta, ...row.badges, frozen ? "Frozen" : null, row.estimating ? "Estimating value" : null, suggestion ? `Suggestion: ${suggestion}` : null]
         .filter(Boolean)
         .join(", ")}
       style={({ pressed }) => [styles.row, { opacity: frozen ? 0.7 : 1 }, pressFeedback(t, pressed)]}
@@ -110,11 +124,12 @@ function AccountRowBase({ row, onPress, hideIcon, hidden }: { row: AccountRowDat
             {meta}
           </Text>
         ) : null}
-        {row.badges.length > 0 || (stacked && status) ? (
+        {row.badges.length > 0 || (stacked && status) || suggestion ? (
           <View style={styles.tags}>
             {row.badges.map((b) => (
               <Tag key={b} label={b} tone="neutral" />
             ))}
+            {suggestion ? <SuggestionTag label={suggestion} /> : null}
             {stacked ? status : null}
           </View>
         ) : null}

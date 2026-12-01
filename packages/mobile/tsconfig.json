@@ -23,6 +23,9 @@
       ],
       "@lasagna/core/debt-payoff": [
         "../core/src/debt-payoff.ts"
+      ],
+      "@lasagna/core/retirement-verdict": [
+        "../core/src/retirement-verdict.ts"
       ]
     },
     "types": [

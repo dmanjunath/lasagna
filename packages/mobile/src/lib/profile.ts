@@ -1,3 +1,5 @@
+import { contributionLine } from "@web/lib/contribution";
+import { matchDraftFrom, matchErrors, matchSummary, matchUpdates, planAnswerFrom, type MatchDraft, type StoredMatch } from "@web/lib/employer-match";
 import { formatMoney, formatStoredDate } from "./format";
 
 // Profile & Settings (/profile), ported from packages/web/src/pages/Settings.tsx.
@@ -12,10 +14,12 @@ export type FinancialProfile = {
   riskTolerance: string | null;
   retirementAge: number | null;
   employerMatchPercent: number | null;
+  /** Percent of gross pay into their workplace plan. Absent from an API older than migration 0044. */
+  workplaceContributionPercent?: number | null;
   dependentCount: number | null;
   hasHDHP: boolean | null;
   isPSLFEligible: boolean | null;
-};
+} & StoredMatch;
 
 export type Option = { value: string; label: string };
 
@@ -66,10 +70,15 @@ export function personalRows(p: FinancialProfile | null): DetailRow[] {
 
 /** Income and employment as rows. The income honors hide amounts. */
 export function incomeRows(p: FinancialProfile | null): DetailRow[] {
+  const plan = planAnswerFrom(p);
   return [
     row("Gross income", p?.annualIncome != null ? `${formatMoney(p.annualIncome, true)}/yr` : null),
     row("Employment type", p?.employmentType ? labelOf(EMPLOYMENT_OPTIONS, p.employmentType) : null),
-    row("Employer match", p?.employerMatchPercent != null ? `${p.employerMatchPercent}%` : null),
+    row("Workplace plan", plan === "yes" ? "Yes" : plan === "no" ? "No" : null),
+    ...(plan === "yes" ? [row("Employer match", matchSummary(p))] : []),
+    ...(plan === "yes" || p?.workplaceContributionPercent != null
+      ? [row("Your contribution", contributionLine(p?.workplaceContributionPercent ?? null))]
+      : []),
   ];
 }
 
@@ -79,7 +88,9 @@ export type ProfileForm = {
   filingStatus: string;
   stateOfResidence: string;
   riskTolerance: string;
-  employerMatchPercent: string;
+  /** The employer match being edited (the web's, @web/lib/employer-match). */
+  match: MatchDraft;
+  workplaceContributionPercent: string;
   retirementAge: string;
   employmentType: string;
   dependentCount: string;
@@ -95,7 +106,8 @@ export function formFrom(p: FinancialProfile | null): ProfileForm {
     filingStatus: p?.filingStatus ?? "",
     stateOfResidence: p?.stateOfResidence ?? "",
     riskTolerance: p?.riskTolerance ?? "",
-    employerMatchPercent: p?.employerMatchPercent?.toString() ?? "",
+    match: matchDraftFrom(p),
+    workplaceContributionPercent: p?.workplaceContributionPercent?.toString() ?? "",
     retirementAge: p?.retirementAge?.toString() ?? "",
     employmentType: p?.employmentType ?? "w2",
     dependentCount: p?.dependentCount?.toString() ?? "",
@@ -105,6 +117,9 @@ export function formFrom(p: FinancialProfile | null): ProfileForm {
 }
 
 export type ProfileSection = "personal" | "income";
+
+/** Whether the sheet shows the contribution field: with a workplace plan, as the web's. */
+export const showsContributionField = (f: ProfileForm) => f.match.plan === "yes";
 
 /** What Save sends for a section, exactly as the web's handleSave builds it. */
 export function updatesFor(section: ProfileSection, f: ProfileForm): Partial<FinancialProfile> {
@@ -122,7 +137,10 @@ export function updatesFor(section: ProfileSection, f: ProfileForm): Partial<Fin
   }
   return {
     annualIncome: f.annualIncome ? Number(f.annualIncome) : null,
-    employerMatchPercent: f.employerMatchPercent ? Number(f.employerMatchPercent) : null,
+    ...matchUpdates(f.match),
+    // Sent only while the field is on screen: with no plan there is nothing to put in.
+    workplaceContributionPercent:
+      f.workplaceContributionPercent && showsContributionField(f) ? Number(f.workplaceContributionPercent) : null,
     employmentType: f.employmentType || null,
   };
 }
@@ -135,9 +153,9 @@ export function latestAdultBirthDate(today: Date = new Date()): string {
   return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
-/** Each field's problem, if any. `blocking` keeps Save off (the web blocks only on the birth date). */
+/** Each field's problem, if any. `blocking` keeps Save off (the web blocks on the birth date and the contribution). */
 export function formErrors(section: ProfileSection, f: ProfileForm, today: Date = new Date()) {
-  const e: Partial<Record<keyof ProfileForm, string>> = {};
+  const e: Partial<Record<keyof ProfileForm | "matchRate" | "matchLimit", string>> = {};
   if (section === "personal") {
     if (f.stateOfResidence.length === 1) e.stateOfResidence = "Use a 2-letter state code.";
     const ret = Number(f.retirementAge);
@@ -146,10 +164,15 @@ export function formErrors(section: ProfileSection, f: ProfileForm, today: Date 
     if (f.dependentCount && (Number.isNaN(dep) || dep < 0 || dep > 10)) e.dependentCount = "Dependents is between 0 and 10.";
     if (f.dateOfBirth && f.dateOfBirth > latestAdultBirthDate(today)) e.dateOfBirth = "You need to be 18 or older to use LasagnaFi.";
   } else {
-    const m = Number(f.employerMatchPercent);
-    if (f.employerMatchPercent && (Number.isNaN(m) || m < 0 || m > 100)) e.employerMatchPercent = "Employer match is between 0 and 100%.";
+    const m = matchErrors(f.match);
+    if (m.rate) e.matchRate = "The match rate is between 0 and 200%.";
+    if (m.limit) e.matchLimit = "The match limit is between 0 and 100% of your pay.";
+    const c = Number(f.workplaceContributionPercent);
+    // Checked only while the field is on screen: a hidden one is sent as null.
+    if (showsContributionField(f) && f.workplaceContributionPercent && (Number.isNaN(c) || c < 0 || c > 100))
+      e.workplaceContributionPercent = "Your contribution must be between 0 and 100% of your pay.";
   }
-  return { errors: e, blocking: !!e.dateOfBirth };
+  return { errors: e, blocking: !!e.dateOfBirth || !!e.workplaceContributionPercent || !!e.matchRate || !!e.matchLimit };
 }
 
 /** Digits only, for a whole-number field. */

@@ -1,63 +1,76 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toActionRow, type ActionRow, type ApiActionRow } from "@web/lib/action-rows";
 import type { FinancialPath } from "@web/lib/api";
+import { stageStartLine } from "@web/lib/scenarios";
 import * as Haptics from "expo-haptics";
 import { SymbolView } from "expo-symbols";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
+import Animated, { FadeIn } from "react-native-reanimated";
 import { authApi } from "@/api/auth";
-import { pathApi } from "@/api/home";
+import { errorText } from "@/api/client";
+import { insightsApi, pathApi } from "@/api/home";
 import { useAuth } from "@/auth/AuthProvider";
+import { useActionVerbs } from "@/components/actions/useActionVerbs";
+import { ActionItem, DoneItem } from "@/components/home/ActionItem";
 import { Legend, Rail } from "@/components/home/JourneyCard";
-import { StepRow } from "@/components/journey/JourneyParts";
+import { GoalRow, MatchDetailsRow, ProtectionRow, StageRow } from "@/components/journey/JourneyParts";
 import { useStepMark } from "@/components/journey/useStepMark";
+import { useTheme as useDesign } from "@/design";
 import { openChat } from "@/lib/chat";
 import { maskCurrencyInText, useAmountsHidden } from "@/lib/hide-amounts";
 import { onboardingResume } from "@/lib/home";
-import { currentStep, journeySummary, levelStateOf, needsNumbers, offPathLine, updatedLine } from "@/lib/journey";
+import {
+  currentStage,
+  goalsWithoutActions,
+  journeySummary,
+  needsNumbers,
+  protectionCountLine,
+  stageHelpPrompt,
+  stageMarkControl,
+  stageProgress,
+  stageRows,
+  stageState,
+  withProtectionItem,
+  type DoneAction,
+  type JourneyStage,
+  type ProtectionEntry,
+  type UnlockedGoal,
+} from "@/lib/journey";
 import { openPath, pushInTab } from "@/lib/navigation";
+import { markWebStale } from "@/lib/web-stale";
 import { figures, icon, radius, space, themedStyles, type, useTheme, weight } from "@/theme";
 import { Button } from "@/ui/Button";
-import { Card, CardSkeleton, TextLink } from "@/ui/Card";
+import { Card, CardSkeleton } from "@/ui/Card";
 import { failed } from "@/ui/feedback";
 import { Divider, SectionHeader } from "@/ui/Form";
 import { ScreenScroll } from "@/ui/ScreenScroll";
-import { Skeleton } from "@/ui/Skeleton";
 import { EmptyState, ErrorState } from "@/ui/State";
-import { pressFeedback } from "@/ui/press";
-import { errorText } from "@/api/client";
-
-/** A step's own screen, pushed in the current tab. */
-export const openStep = (id: string) => pushInTab(`/financial-level/${encodeURIComponent(id)}`);
+import { Track } from "@/ui/Track";
 
 /**
- * Where you are on your financial path (/financial-level, financial-level.tsx
- * on the web): the climb (the step you stand on, the rail, the retirement
- * verdict), every step on the path, and the ones off it. A step opens its own
- * screen, which replaces the web's inline accordion. `step` is the web's
- * ?step= link: that step opens once the path is in.
+ * Where you stand on the financial journey (/financial-level, financial-level.tsx
+ * on the web): the climb (the stage you stand on, the rail, the retirement
+ * verdict), the 8 stages, each opening in place to show what serves it, and the
+ * Protection checklist. `step` is the web's ?step= link: that stage opens first.
+ * `section` is the web's ?section=protection link (a Plans protection row): the
+ * screen scrolls to the Protection checklist.
  */
-export default function JourneyScreen({ step: asked }: { step?: string }) {
-  const t = useTheme();
-  useAmountsHidden(); // step names carry amounts
+export default function JourneyScreen({ step: asked, section }: { step?: string; section?: string }) {
+  useAmountsHidden(); // stage names carry amounts
   const path = useQuery({ queryKey: ["financial-path"], queryFn: pathApi.get });
+  const insights = useQuery({ queryKey: ["insights"], queryFn: insightsApi.list });
+  const done = useQuery({ queryKey: ["insights-done"], queryFn: insightsApi.done });
   const { user } = useAuth();
   const canMark = !user?.isDemo;
-  const { mark, busy } = useStepMark();
-  const [offOpen, setOffOpen] = useState(false);
-
-  // A ?step= link opens that step once, if it is on the path.
-  const opened = useRef(false);
-  useEffect(() => {
-    if (!asked || opened.current || !path.data) return;
-    opened.current = true;
-    if (path.data.steps.some((s) => s.id === asked)) openStep(asked);
-  }, [asked, path.data]);
+  // Where a ?step= link's stage sits in the content, for the scroll view to bring up.
+  const [revealY, setRevealY] = useState<{ y: number } | null>(null);
 
   const [pulling, setPulling] = useState(false);
   const onPull = async () => {
     setPulling(true);
     try {
-      await path.refetch();
+      await Promise.all([path.refetch(), insights.refetch(), done.refetch()]);
     } finally {
       setPulling(false);
     }
@@ -67,16 +80,15 @@ export default function JourneyScreen({ step: asked }: { step?: string }) {
     if (path.isPending) {
       return (
         <>
-          <Skeleton width="70%" height={14} style={styles.lineSkeleton} />
           <CardSkeleton lines={4} />
-          <CardSkeleton lines={6} />
+          <CardSkeleton lines={8} />
         </>
       );
     }
     if (path.isError && !path.data) {
       return (
         <ErrorState
-          title="We couldn't load your path"
+          title="We couldn't load your journey"
           body={`Your steps and everything you have marked are safe. ${errorText(path.error)}`}
           onRetry={() => void path.refetch()}
         />
@@ -84,17 +96,30 @@ export default function JourneyScreen({ step: asked }: { step?: string }) {
     }
     const data = path.data!;
     if (needsNumbers(data.summary)) return <NeedsNumbers />;
-    return <Path data={data} canMark={canMark} busyId={busy?.id ?? null} onPutBack={(off) => void mark(off, "pending", "not_applicable")} offOpen={offOpen} setOffOpen={setOffOpen} />;
+    return (
+      <Journey
+        data={data}
+        asked={asked}
+        section={section}
+        canMark={canMark}
+        actions={insights.data?.insights ?? []}
+        done={done.data?.insights ?? []}
+        onReveal={(y) => setRevealY({ y })}
+      />
+    );
   };
 
   return (
-    <ScreenScroll title="Financial journey" refreshing={pulling} onRefresh={() => void onPull()}>
+    <ScreenScroll title="Financial journey" refreshing={pulling} onRefresh={() => void onPull()} revealY={revealY}>
       {body()}
     </ScreenScroll>
   );
 }
 
-/** Nothing to build steps from: finish setup, or connect a bank. */
+/** The reveal key for ?section=protection, apart from every stage key. */
+const PROTECTION = "section:protection";
+
+/** Nothing to place the household on: finish setup, or connect a bank. */
 function NeedsNumbers() {
   const { user, refresh } = useAuth();
   const resume = onboardingResume(user);
@@ -112,158 +137,264 @@ function NeedsNumbers() {
     <EmptyState
       icon="flag.checkered"
       title="Let's get your numbers"
-      body="Add your income and accounts and we'll build the steps that apply to you."
+      body="Add your income and accounts and we'll show where you stand on each step."
       action={{ title: "Finish setup", onPress: () => void finishSetup() }}
       secondary={{ title: "Connect a bank", onPress: () => openPath("/accounts?autoLink=true") }}
     />
   );
 }
 
-function Path({
+function Journey({
   data,
+  asked,
+  section,
   canMark,
-  busyId,
-  onPutBack,
-  offOpen,
-  setOffOpen,
+  actions,
+  done,
+  onReveal,
 }: {
   data: FinancialPath;
+  asked?: string;
+  section?: string;
   canMark: boolean;
-  busyId: string | null;
-  onPutBack: (off: { id: string; title: string }) => void;
-  offOpen: boolean;
-  setOffOpen: (fn: (v: boolean) => boolean) => void;
+  actions: ApiActionRow[];
+  done: DoneAction[];
+  /** The content y of the stage a ?step= link named, once laid out. */
+  onReveal: (y: number) => void;
 }) {
   const t = useTheme();
-  const { steps, offPath, currentStepId, summary } = data;
+  const qc = useQueryClient();
+  const verbs = useActionVerbs();
+  const { mark, busy } = useStepMark();
+  const { stages, currentStageKey, summary } = data;
+  const protection = data.protection ?? [];
+  const goals = data.unlockedGoals ?? [];
   const s = journeySummary(data);
-  const here = currentStep(data);
-  const count = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
+  const here = currentStage(data);
+  // One stage open at a time, the asked one first, else the one you stand on.
+  const [openKey, setOpenKey] = useState<string | null>(() =>
+    asked && stages.some((x) => x.key === asked) ? asked : currentStageKey,
+  );
+
+  // A ?step= link, on arrival or to this screen already open: that stage opens
+  // and scrolls up under the bar. The y is the section's, the list card's in it,
+  // and the row's in the card, each from its own layout. Opening the stage
+  // changes the card's height, so its layout comes in again once that lands.
+  // ?section=protection reveals the Protection checklist instead, from its own layout.
+  const layout = useRef<{ section?: number; card?: number; protection?: number; rows: Record<string, number> }>({ rows: {} });
+  const revealing = useRef<string | null>(null);
+  const tryReveal = () => {
+    const key = revealing.current;
+    const { section: top, card, protection: checklist, rows } = layout.current;
+    if (key === PROTECTION) {
+      if (checklist != null) onReveal(checklist);
+      return;
+    }
+    if (!key || top == null || card == null || rows[key] == null) return;
+    onReveal(top + card + rows[key]);
+  };
+  useEffect(() => {
+    if (section === "protection" && protection.length > 0) {
+      revealing.current = PROTECTION;
+    } else {
+      if (!asked || !stages.some((x) => x.key === asked)) return;
+      setOpenKey(asked);
+      revealing.current = asked;
+    }
+    tryReveal();
+    // Later layouts (the stage opening) may still move the row. After that, the user's scrolling is theirs.
+    const stop = setTimeout(() => {
+      revealing.current = null;
+    }, 1000);
+    return () => clearTimeout(stop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked, section]);
+  const measured = (part: "section" | "card" | "protection") => (e: LayoutChangeEvent) => {
+    layout.current[part] = e.nativeEvent.layout.y;
+    tryReveal();
+  };
+  const rowMeasured = (key: string) => (e: LayoutChangeEvent) => {
+    layout.current.rows[key] = e.nativeEvent.layout.y;
+    if (key === revealing.current) tryReveal();
+  };
+
+  if (!here) return null;
+
+  const toggleStage = (key: string) => {
+    void Haptics.selectionAsync();
+    setOpenKey((k) => (k === key ? null : key));
+  };
+  // The circle flips at once. Only that item is taken from the answer, so a
+  // late answer cannot undo a newer tick. A failure puts the circle back.
+  const toggleProtection = async (entry: ProtectionEntry) => {
+    void Haptics.selectionAsync();
+    const next = !entry.done;
+    const setItem = (from: boolean | FinancialPath) =>
+      qc.setQueryData<FinancialPath>(["financial-path"], (old) => (old ? (withProtectionItem(old, entry.item, from) ?? old) : old));
+    // A read in flight would land over the flip. Not awaited, so the circle
+    // flips now and a second tap in the meantime sees the new value.
+    void qc.cancelQueries({ queryKey: ["financial-path"] });
+    setItem(next);
+    try {
+      setItem(await pathApi.protection(entry.item, next));
+      markWebStale();
+    } catch {
+      setItem(entry.done);
+      failed("Couldn't update this item. Try again.");
+      void qc.invalidateQueries({ queryKey: ["financial-path"] });
+    }
+  };
 
   return (
     <>
       {/* The climb. */}
       <Card hero="income" wash={`radial-gradient(95% 80% at 0% 8%, ${t.brandSofter}, transparent 60%)`} style={styles.hero}>
-        <View style={styles.level} accessible accessibilityLabel={`Step ${s.allComplete ? s.total : (here?.order ?? 1)} of ${steps.length}`}>
-          <Text style={[styles.numeral, { color: t.brandInk }]}>{s.allComplete ? steps.length : (here?.order ?? 1)}</Text>
-          <Text style={[styles.of, { color: t.contentMuted }]}>{`of ${steps.length}`}</Text>
+        <View style={styles.level} accessible accessibilityLabel={`Step ${here.order} of ${stages.length}`}>
+          <Text style={[styles.numeral, { color: t.brandInk }]}>{here.order}</Text>
+          <Text style={[styles.of, { color: t.contentMuted }]}>{`of ${stages.length}`}</Text>
         </View>
-        {!s.allComplete && here ? (
-          <View style={{ gap: 4 }}>
-            <Text style={[styles.heroStep, { color: t.content }]}>{maskCurrencyInText(here.title)}</Text>
-            {!summary.retirement && summary.retirementAgeSet ? <Text style={[styles.heroMeta, { color: t.contentMuted }]}>{`FI target age ${summary.retirementAge}`}</Text> : null}
+        <View style={{ gap: 4 }}>
+          <Text style={[styles.heroStep, { color: t.content }]}>{maskCurrencyInText(here.title)}</Text>
+          {!summary.retirement && summary.retirementAgeSet ? <Text style={[styles.heroMeta, { color: t.contentMuted }]}>{`FI target age ${summary.retirementAge}`}</Text> : null}
+        </View>
+        <View style={{ gap: 10 }}>
+          <Rail states={s.states} onHero />
+          <View style={styles.legend}>
+            <Legend onHero state="done" label={`${s.done} done`} />
+            {s.hasCurrent ? <Legend onHero state="current" label="You are here" /> : null}
+            {s.ongoing > 0 ? <Legend onHero state="ongoing" label={`${s.ongoing} ongoing`} /> : null}
+            {s.future > 0 ? <Legend onHero state="future" label={`${s.future} ahead`} /> : null}
           </View>
-        ) : null}
-        {steps.length > 0 ? (
-          <View style={{ gap: 10 }}>
-            <Rail states={s.states} onHero />
-            <View style={styles.legend}>
-              <Legend onHero state="done" label={`${s.done} done`} />
-              {!s.allComplete ? <Legend onHero state="current" label="You are here" /> : null}
-              {s.ongoing > 0 ? <Legend onHero state="ongoing" label={`${s.ongoing} ongoing`} /> : null}
-              {s.future > 0 ? <Legend onHero state="future" label={`${s.future} ahead`} /> : null}
-            </View>
-          </View>
-        ) : null}
+        </View>
         {summary.retirement ? <Verdict retirement={summary.retirement} /> : null}
       </Card>
 
-      {s.allComplete ? (
-        <Card style={{ gap: 12 }}>
-          <View style={{ gap: 4 }}>
-            <Text style={[styles.cardTitle, { color: t.content }]} accessibilityRole="header">
-              Every step done
-            </Text>
-            <Text style={[styles.lead, { color: t.contentMuted }]}>Time to fine-tune your plan.</Text>
-          </View>
-          <Button
-            title="Ask what's next"
-            variant="tinted"
-            size="compact"
-            icon="arrow.right"
-            style={{ alignSelf: "flex-start" }}
-            onPress={() => openChat(`I've finished all ${steps.length} steps on my financial path. What should I focus on next?`)}
-          />
-        </Card>
-      ) : null}
-
-      {/* Every step, each opening its own screen. */}
-      <View style={styles.section}>
-        <View style={styles.sectionHead}>
-          <SectionHeader style={{ flex: 1 }}>{`Your ${count}`}</SectionHeader>
-          <View style={styles.why}>
-            <TextLink title="Why these steps?" onPress={() => pushInTab("/journey-why")} />
-          </View>
+      {/* The 8 stages, each opening in place. */}
+      <View style={styles.section} onLayout={measured("section")}>
+        <SectionHeader>{`Your ${stages.length} steps`}</SectionHeader>
+        <View onLayout={measured("card")}>
+          <Card style={styles.listCard}>
+            {stages.map((stage, i) => {
+              const state = stageState(stage);
+              const open = openKey === stage.key;
+              return (
+                <Fragment key={stage.key}>
+                  {i > 0 ? <Divider inset={space.rowInset + 52} /> : null}
+                  <StageRow stage={stage} state={state} open={open} onPress={() => toggleStage(stage.key)} onLayout={rowMeasured(stage.key)} />
+                  {open ? (
+                    <StageBody
+                      stage={stage}
+                      actions={stageRows(actions, stage, goals).map(toActionRow)}
+                      done={stageRows(done, stage, goals)}
+                      goals={stage.key === currentStageKey ? goalsWithoutActions(goals, actions, done) : []}
+                      matchDetails={stage.key === "employer-match" && data.matchDetailsMissing === true}
+                      planStart={stage.status === "upcoming" ? data.planStarts?.[stage.key] ?? null : null}
+                      canMark={canMark}
+                      busyKey={busy}
+                      onMark={(status) => void mark(stage, status)}
+                      onComplete={verbs.complete}
+                      onSnooze={verbs.snooze}
+                      onDismiss={verbs.dismiss}
+                    />
+                  ) : null}
+                </Fragment>
+              );
+            })}
+          </Card>
         </View>
-        <Text style={[styles.sectionLead, { color: t.contentMuted }]}>Earlier steps usually pay off most, but you can work them in any order.</Text>
-        <Card style={styles.listCard}>
-          {steps.map((step, i) => (
-            <Fragment key={step.id}>
-              {i > 0 ? <Divider inset={space.rowInset + 52} /> : null}
-              <StepRow step={step} state={levelStateOf(step, currentStepId)} onPress={() => openStep(step.id)} />
-            </Fragment>
-          ))}
-        </Card>
       </View>
 
-      {/* Off the path: folded under one row, each offered back. */}
-      {offPath.length > 0 ? (
-        <Card style={styles.listCard}>
-          <Pressable
-            onPress={() => {
-              Haptics.selectionAsync();
-              setOffOpen((v) => !v);
-            }}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: offOpen }}
-            accessibilityLabel={`Not on your path, ${offPath.length} ${offPath.length === 1 ? "step" : "steps"}`}
-            style={({ pressed }) => [styles.disclosure, pressFeedback(t, pressed)]}
-          >
-            <Text style={[styles.disclosureTitle, { color: t.content }]}>Not on your path</Text>
-            <Text style={[styles.count, { color: t.contentMuted }]}>{offPath.length}</Text>
-            <SymbolView
-              name="chevron.down"
-              size={icon.sm}
-              weight="semibold"
-              tintColor={t.contentMuted}
-              style={{ transform: [{ rotate: offOpen ? "180deg" : "0deg" }] }}
-              accessibilityElementsHidden
-              importantForAccessibility="no"
-            />
-          </Pressable>
-          {offOpen
-            ? offPath.map((off) => {
-                const line = offPathLine(off);
-                return (
-                  <Fragment key={off.id}>
-                    <Divider />
-                    <View style={styles.offRow}>
-                      <View style={{ flex: 1, gap: 3 }}>
-                        <Text style={[styles.offTitle, { color: t.contentSecondary }]}>{maskCurrencyInText(off.title)}</Text>
-                        {line ? <Text style={[styles.offLine, { color: t.contentMuted }]}>{maskCurrencyInText(line)}</Text> : null}
-                      </View>
-                      {canMark ? (
-                        <Button
-                          title="Put back"
-                          variant="plain"
-                          size="compact"
-                          loading={busyId === off.id}
-                          disabled={busyId !== null}
-                          accessibilityLabel={`Put back ${maskCurrencyInText(off.title)}`}
-                          onPress={() => onPutBack(off)}
-                        />
-                      ) : null}
-                    </View>
-                  </Fragment>
-                );
-              })
-            : null}
-        </Card>
+      {/* Protection: an older API sends none. */}
+      {protection.length > 0 ? (
+        <View style={styles.section} onLayout={measured("protection")}>
+          <View style={styles.sectionHead}>
+            <SectionHeader style={{ flexGrow: 1 }}>Protection</SectionHeader>
+            <Text style={[styles.count, { color: t.contentMuted }]}>{protectionCountLine(protection)}</Text>
+          </View>
+          <Card style={styles.listCard}>
+            {protection.map((p, i) => (
+              <ProtectionRow key={p.key} item={p} first={i === 0} disabled={!canMark} onPress={() => void toggleProtection(p)} />
+            ))}
+          </Card>
+        </View>
       ) : null}
-
-      {/* When the order was last settled, and why: a footnote at the end, not meta under the title. */}
-      <Text style={[styles.updated, { color: t.contentMuted }]}>{updatedLine(data.updatedAt, data.updatedReason)}</Text>
     </>
+  );
+}
+
+/** What an opened stage shows: its subtitle, its bar (current stage only), what serves it, and the tick. */
+function StageBody({
+  stage,
+  actions,
+  done,
+  goals,
+  matchDetails,
+  planStart,
+  canMark,
+  busyKey,
+  onMark,
+  onComplete,
+  onSnooze,
+  onDismiss,
+}: {
+  stage: JourneyStage;
+  actions: ActionRow[];
+  done: DoneAction[];
+  goals: UnlockedGoal[];
+  /** Stage 2 only: the employer match's numbers are unknown, so it asks for them. */
+  matchDetails: boolean;
+  /** A stage ahead that a later phase of the Default plan starts: when, and with how much a month. */
+  planStart: { month: string; monthly: number } | null;
+  canMark: boolean;
+  busyKey: string | null;
+  onMark: (status: "done" | "pending") => void;
+  onComplete: (row: ActionRow) => Promise<void>;
+  onSnooze: (id: string) => void;
+  onDismiss: (id: string) => void;
+}) {
+  const t = useTheme();
+  const d = useDesign();
+  const bar = d.skin.actionCard === "accentBar";
+  const progress = stageProgress(stage);
+  const control = canMark ? stageMarkControl(stage) : null;
+  const count = actions.length + goals.length + done.length + (matchDetails ? 1 : 0);
+  return (
+    <Animated.View entering={FadeIn.duration(160)} style={styles.stageBody}>
+      {stage.subtitle ? <Text style={[styles.subtitle, { color: t.contentSecondary }]}>{maskCurrencyInText(stage.subtitle)}</Text> : null}
+      {planStart ? <Text style={[styles.subtitle, weight.semibold, figures, { color: t.content }]}>{maskCurrencyInText(stageStartLine(planStart))}</Text> : null}
+      {progress ? (
+        <View style={{ gap: 8 }}>
+          <Track pct={progress.pct} color={t.brand} />
+          {progress.label ? <Text style={[styles.detail, { color: t.contentMuted }]}>{maskCurrencyInText(progress.label)}</Text> : null}
+        </View>
+      ) : null}
+      {count > 0 ? (
+        <View style={{ gap: 4 }}>
+          <Text style={[styles.label, { color: t.contentMuted }]}>{count === 1 ? "Action for this step" : "Actions for this step"}</Text>
+          <View style={bar && styles.list}>
+            {actions.map((r, i) => (
+              <ActionItem key={r.id} row={r} first={i === 0} here="/financial-level" onComplete={() => onComplete(r)} onSnooze={() => onSnooze(r.id)} onDismiss={() => onDismiss(r.id)} />
+            ))}
+            {matchDetails ? <MatchDetailsRow first={actions.length === 0} onPress={() => pushInTab("/profile-edit?section=income")} /> : null}
+            {goals.map((g, i) => (
+              <GoalRow key={g.id} goal={g} first={actions.length === 0 && !matchDetails && i === 0} onPress={() => openPath(`/goals/${g.id}`)} />
+            ))}
+            {done.map((x, i) => (
+              <DoneItem key={x.id} title={x.title} first={actions.length + goals.length === 0 && !matchDetails && i === 0} />
+            ))}
+          </View>
+        </View>
+      ) : null}
+      <View style={styles.buttons}>
+        <Button title="Walk me through this" size="compact" variant="secondary" icon="arrow.right" onPress={() => openChat(stageHelpPrompt(stage), stage.title)} />
+        {control === "mark" ? (
+          <Button title="Mark done" size="compact" variant="plain" icon="checkmark" iconLeading loading={busyKey === stage.key} disabled={busyKey !== null} onPress={() => onMark("done")} />
+        ) : null}
+        {control === "unmark" ? (
+          <Button title="Mark not done" size="compact" variant="plain" loading={busyKey === stage.key} disabled={busyKey !== null} onPress={() => onMark("pending")} />
+        ) : null}
+      </View>
+    </Animated.View>
   );
 }
 
@@ -297,8 +428,6 @@ function Verdict({ retirement }: { retirement: NonNullable<FinancialPath["summar
 
 const styles = themedStyles(() =>
   StyleSheet.create({
-    lineSkeleton: { marginHorizontal: space.card, marginTop: -4 },
-    updated: { ...type.footnote, ...weight.medium, paddingHorizontal: space.card },
     hero: { gap: 16 },
     level: { flexDirection: "row", alignItems: "baseline", gap: 8 },
     numeral: { ...type.display },
@@ -309,18 +438,17 @@ const styles = themedStyles(() =>
     verdictBand: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 14 },
     verdict: { flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", minHeight: 36, borderRadius: radius.pill, paddingHorizontal: 12 },
     verdictText: { ...type.footnote, ...weight.bold, flexShrink: 1 },
-    cardTitle: { ...type.title },
-    lead: { ...type.subhead, ...weight.medium },
     section: { gap: 6 },
-    sectionHead: { flexDirection: "row", alignItems: "center", gap: 8, paddingRight: space.card },
-    why: { minHeight: 32, justifyContent: "center" },
-    sectionLead: { ...type.footnote, ...weight.medium, paddingHorizontal: space.card, marginBottom: 4 },
+    // Wraps, so at a large text size the count drops under the heading instead of breaking it mid-word.
+    sectionHead: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, paddingRight: space.card },
+    count: { ...type.subhead, ...figures, paddingLeft: space.card },
     listCard: { padding: 0 },
-    disclosure: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 52, paddingHorizontal: space.card },
-    disclosureTitle: { ...type.headline, flex: 1 },
-    count: { ...type.subhead, ...figures },
-    offRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: space.rowInset, paddingVertical: 10 },
-    offTitle: { ...type.callout, ...weight.semibold },
-    offLine: { ...type.footnote },
+    // Aligned to the row's title (inset + 40 tile + 12 gap), as an action's body hangs under its title.
+    stageBody: { paddingLeft: space.rowInset + 52, paddingRight: space.rowInset, paddingBottom: 14, gap: 10 },
+    subtitle: { ...type.subhead },
+    detail: { ...type.footnote, ...weight.semibold, fontVariant: ["tabular-nums"] },
+    label: { ...type.footnote, ...weight.semibold },
+    list: { gap: 8 },
+    buttons: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 2 },
   }),
 );

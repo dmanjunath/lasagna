@@ -1,7 +1,7 @@
-import { Stack } from "expo-router";
+import { Stack, useNavigation } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
-import { StyleSheet, Text, type LayoutChangeEvent, type ScrollViewProps, type StyleProp, type ViewStyle } from "react-native";
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { StyleSheet, Text, useWindowDimensions, type LayoutChangeEvent, type ScrollViewProps, type StyleProp, type ViewStyle } from "react-native";
 import Animated, {
   useAnimatedReaction,
   useAnimatedRef,
@@ -37,6 +37,14 @@ const STAND_IN_SPAN = 64;
 const SEARCH_FIELD = 54;
 /** The in-content title's growth limit with the text size setting. */
 const TITLE_MAX_SCALE = 1.5;
+/**
+ * How far the bar's small title keeps from each screen edge: the width of the
+ * wider side's controls and a gap (measured on iOS 26). The title is centred,
+ * so it keeps that distance on both sides and truncates to one line inside it.
+ * `one`: a single button, back, an icon or a short word ("Edit"). `pair`: a
+ * word and an icon side by side ("Fork" and More).
+ */
+export const BAR_SIDE = { one: 94, pair: 150 } as const;
 
 type Chrome = {
   /** Attach to the screen's ScrollView or FlashList. */
@@ -76,6 +84,7 @@ export function useCollapsingHeader({
   refreshing,
   onRefresh,
   searchBar = false,
+  barSide = BAR_SIDE.one,
 }: {
   title: string;
   barTitle?: ReactNode;
@@ -87,10 +96,13 @@ export function useCollapsingHeader({
   onRefresh?: () => void;
   /** The bar has a search field that hides on scroll (a pull reveals it before it refreshes). */
   searchBar?: boolean;
+  /** The wider side's controls (BAR_SIDE), which the small title keeps clear of. */
+  barSide?: number;
 }): Chrome {
   const t = useTheme();
   const d = useDesign();
   const scrollRef = useAnimatedRef<any>();
+  const titleWidth = useWindowDimensions().width - 2 * barSide;
   const offset = useScrollOffset(scrollRef);
   const headerHeight = useHeaderHeight();
   const reduceMotion = useReducedMotion();
@@ -164,7 +176,7 @@ export function useCollapsingHeader({
       headerStyle: { backgroundColor: "transparent" },
       headerBlurEffect: material ? ("systemChromeMaterial" as const) : undefined,
       headerTitle: () => (
-        <Animated.View style={titleStyle} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <Animated.View style={[titleStyle, { maxWidth: titleWidth }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
           {barTitle ?? (
             <Text style={[styles.barTitle, { color: t.content }]} numberOfLines={1} maxFontSizeMultiplier={BAR_MAX_SCALE}>
               {title}
@@ -180,7 +192,7 @@ export function useCollapsingHeader({
         </>
       ),
     }),
-    [title, barTitle, blurred, material, t, titleStyle, surfaceStyle, lineStyle, refresh.barOverlay],
+    [title, barTitle, blurred, material, t, titleStyle, titleWidth, surfaceStyle, lineStyle, refresh.barOverlay],
   );
 
   return {
@@ -233,12 +245,34 @@ type Props = Omit<ScrollViewProps, "refreshControl" | "contentContainerStyle"> &
   refreshing?: boolean;
   onRefresh?: () => void;
   contentContainerStyle?: StyleProp<ViewStyle>;
+  /** A content y (summed from its children's layouts) to bring up under the bar. A new object scrolls again. */
+  revealY?: { y: number } | null;
+  /** The wider side's controls in the bar (BAR_SIDE), when wider than one button. */
+  barSide?: number;
   children: ReactNode;
 };
 
 /** A scrolling screen on the scaffold: the bar, the in-content title, the theme's gutter, pull to refresh. */
-export function ScreenScroll({ title, root = false, header, barTitle, refreshing, onRefresh, contentContainerStyle, children, ...rest }: Props) {
-  const chrome = useCollapsingHeader({ title, barTitle, root, refreshing, onRefresh });
+export function ScreenScroll({ title, root = false, header, barTitle, refreshing, onRefresh, contentContainerStyle, revealY, barSide, children, ...rest }: Props) {
+  const chrome = useCollapsingHeader({ title, barTitle, root, refreshing, onRefresh, barSide });
+  const barBottom = useBarBottom(useHeaderHeight());
+  // A scroll asked for while the push is still running lands a bar's height short (the bar's inset
+  // is not on the content yet), so the reveal waits for the push to settle.
+  const nav = useNavigation();
+  const [settled, setSettled] = useState(false);
+  useEffect(
+    () =>
+      nav.addListener("transitionEnd" as never, (e: { data?: { closing?: boolean } }) => {
+        if (!e.data?.closing) setSettled(true);
+      }),
+    [nav],
+  );
+  useEffect(() => {
+    if (!revealY || !settled) return;
+    // The content's inset puts its top under the bar, so y sits just below the bar at y - barBottom.
+    chrome.scrollRef.current?.scrollTo({ y: Math.max(-barBottom, revealY.y - barBottom - space.sm), animated: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealY, settled]);
   // A mascot in the content (Home's greeting) steps aside while the dive mascot shows.
   const refreshCtx = useMemo(
     () => ({ look: chrome.refreshLook, diveShown: chrome.diveShown }),

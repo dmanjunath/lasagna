@@ -8,6 +8,27 @@ import { formatMoney, formatStoredMonth } from "./format";
 
 export type PlanRole = "payoff" | "clears-monthly" | "needs-rate";
 
+/** Why a needs-rate card is off the plan (the server's needsRateReason). */
+export type NeedsRateReason = "no-rate" | "unknown-carry";
+
+/** The off-plan section's words, per reason. One table so the screen and its tests agree. */
+export const OFF_PLAN_COPY: Record<NeedsRateReason, { heading: string; one: string; many: string; action: string; meta: string }> = {
+  "no-rate": {
+    heading: "Rate not on file",
+    one: "We do not know what this card charges, so it is not in your payoff plan. Add the rate to see where it belongs.",
+    many: "We do not know what these cards charge, so they are not in your payoff plan. Add the rate to see where each one belongs.",
+    action: "Add rate",
+    meta: "Rate not on file",
+  },
+  "unknown-carry": {
+    heading: "Balance unclear",
+    one: "We could not tell whether you carry a balance on this card, so it is not in your payoff plan. Add details to tell us how you pay it.",
+    many: "We could not tell whether you carry a balance on these cards, so they are not in your payoff plan. Add details to tell us how you pay each one.",
+    action: "Add details",
+    meta: "Balance unclear",
+  },
+};
+
 export interface ApiDebt {
   id: string;
   name: string;
@@ -20,8 +41,11 @@ export interface ApiDebt {
   minimumPayment: number;
   payoffDate: string | null;
   planRole?: PlanRole;
+  needsRateReason?: NeedsRateReason | null;
   paidInFull?: boolean;
   paidInFullMonthly: boolean;
+  /** The user's own "I carry a balance on this card". Absent on an older API. */
+  carriesBalanceByUser?: boolean;
   liabilitySource: "plaid" | "manual" | null;
 }
 
@@ -50,6 +74,7 @@ export interface DebtAccount {
   suggestedExtra: number;
   payoffDate: string | null;
   planRole: PlanRole;
+  needsRateReason: NeedsRateReason | null;
   paidInFullMonthly: boolean;
   liabilitySource: "plaid" | "manual" | null;
 }
@@ -87,6 +112,8 @@ export function toDebtPage(res: DebtsResponse): DebtPage {
       suggestedExtra: isHighInterest ? Math.round(d.minimumPayment * 1.8) - d.minimumPayment : 0,
       payoffDate: d.payoffDate ?? null,
       planRole,
+      // An older API sends no reason: a needs-rate card can then only be missing its rate.
+      needsRateReason: planRole === "needs-rate" ? (d.needsRateReason ?? "no-rate") : null,
       paidInFullMonthly: d.paidInFullMonthly,
       liabilitySource: d.liabilitySource ?? null,
     };
@@ -264,15 +291,17 @@ export function payoffMonth(d: DebtAccount, p: Plan): string {
   return d.payoffDate && p.plan.monthsById[d.id] >= p.minimums.monthsById[d.id] ? formatStoredMonth(d.payoffDate) : addMonths(p.plan.monthsById[d.id]);
 }
 
-/** The page's facts under the title: how many, how many above 20%, how many need a rate (audit W-21: plain words). */
+/** The page's facts under the title: how many, how many above 20%, how many are off the plan and why (audit W-21: plain words). */
 export function debtFacts(page: Pick<DebtPage, "payoff" | "needsRate">): string[] {
   const n = page.payoff.length;
   const high = page.payoff.filter(isHighRate).length;
-  const need = page.needsRate.length;
+  const need = page.needsRate.filter((d) => d.needsRateReason !== "unknown-carry").length;
+  const unclear = page.needsRate.length - need;
   return [
     `${n} account${n === 1 ? "" : "s"}`,
     ...(high > 0 ? [`${high} above 20% APR`] : []),
     ...(need > 0 ? [`Rate not on file for ${need} card${need === 1 ? "" : "s"}`] : []),
+    ...(unclear > 0 ? [`Balance unclear for ${unclear} card${unclear === 1 ? "" : "s"}`] : []),
   ];
 }
 

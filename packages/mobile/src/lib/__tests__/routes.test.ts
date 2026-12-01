@@ -1,5 +1,6 @@
 import { webSectionTitle } from "../routes";
-import { hrefFor, isNativeRoute, webNavAction, splitPath, tabForPath, webPathFor, webStartPath } from "../routes";
+import { hrefForLink } from "../deep-links";
+import { SHEET_ROUTES, homeTabFor, hrefFor, isNativeRoute, webFallbackHref, webNavAction, splitPath, tabForPath, webPathFor, webStartPath } from "../routes";
 
 test("native routes and tab roots ignore query and hash", () => {
   expect(isNativeRoute("/")).toBe(true);
@@ -60,6 +61,37 @@ test("the financial journey is native, with its ?step= link", () => {
   expect(isNativeRoute("/financial-level")).toBe(true);
   expect(hrefFor("/financial-level", "(spending)")).toBe("/(spending)/financial-level");
   expect(hrefFor("/financial-level?step=debt:a1", "(home)")).toBe("/(home)/financial-level?step=debt:a1");
+});
+
+test("Plans is now Financial scenarios, and a goal's old /plans/savings path still opens the goal", () => {
+  expect(isNativeRoute("/plans")).toBe(true);
+  expect(hrefFor("/plans/savings/g1", "(home)")).toBe("/(home)/goals/g1");
+  expect(homeTabFor("/scenarios")).toBe("(home)");
+});
+
+test("financial scenarios are native: the list, a scenario at a version, and the old plan links", () => {
+  expect(hrefFor("/scenarios", "(home)")).toBe("/(home)/scenarios");
+  expect(hrefFor("/scenarios?new=1", "(home)")).toBe("/(home)/scenarios?new=1");
+  expect(hrefFor("/scenarios/abc", "(home)")).toBe("/(home)/scenarios/abc");
+  expect(hrefFor("/scenarios/abc?v=2", "(goals)")).toBe("/(goals)/scenarios/abc?v=2");
+  expect(hrefFor("/scenarios/default", "(home)")).toBe("/(home)/scenarios/default");
+  expect(hrefFor("/financial-plans/abc", "(home)")).toBe("/(home)/scenarios/abc");
+  expect(hrefFor("/plans", "(home)")).toBe("/(home)/scenarios");
+  expect(hrefFor("/financial-plans", "(home)")).toBe("/(home)/scenarios");
+  expect(hrefFor("/goals/new?kind=home_purchase&name=House&monthly=1500", "(home)")).toBe("/(home)/goal-form?kind=home_purchase&name=House&monthly=1500");
+  expect(isNativeRoute("/scenarios/abc")).toBe(true);
+  expect(webFallbackHref("/scenarios/abc?v=1", "(home)")).toBe("/(home)/web/scenarios/abc?__q=v%3D1");
+  expect(SHEET_ROUTES).toEqual(expect.arrayContaining(["scenario-write", "scenario-versions"]));
+});
+
+test("a Plans protection row opens the journey at its Protection checklist", () => {
+  expect(hrefFor("/financial-level?section=protection", "(home)")).toBe("/(home)/financial-level?section=protection");
+});
+
+test("a /financial-level/<key> link opens the journey on that stage", () => {
+  expect(isNativeRoute("/financial-level/emergency-fund")).toBe(true);
+  expect(hrefFor("/financial-level/emergency-fund", "(home)")).toBe("/(home)/financial-level?step=emergency-fund");
+  expect(hrefForLink("lasagna://financial-level/invest-rate")).toBe("/(home)/financial-level?step=invest-rate");
 });
 
 test("Settings is native and a section hash lands on that section (M-2)", () => {

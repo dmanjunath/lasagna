@@ -5,6 +5,10 @@
 export type GroupBy = "assetClass" | "category" | "holding" | "account";
 
 export interface Holding {
+  /** The holdings row (absent for cash and assumed splits). */
+  id?: string;
+  /** The class the household set on this position, when they set one. */
+  assetClassSet?: string;
   ticker: string;
   name: string;
   shares: number;

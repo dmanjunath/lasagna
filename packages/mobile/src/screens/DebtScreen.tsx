@@ -25,6 +25,7 @@ import {
   extraInvalid,
   heroSentence,
   isHighRate,
+  OFF_PLAN_COPY,
   orderStatement,
   parseExtra,
   paymentLine,
@@ -35,6 +36,7 @@ import {
   toDebtPage,
   addMonths,
   type DebtAccount,
+  type NeedsRateReason,
   type PayoffStrategy,
 } from "@/lib/debt";
 import { formatMoney } from "@/lib/format";
@@ -59,7 +61,7 @@ const HERE = "/debt";
  * plan with its composition, the page's actions, the plan's figures, the plan
  * itself (the extra each month, then the order, each row what to send that
  * debt and opening its account), and the cards kept off the plan (no rate on
- * file, or cleared every month). Self-directed: no nav bar verb.
+ * file, cleared every month, or balance unclear). Self-directed: no nav bar verb.
  */
 export default function DebtScreen() {
   const t = useTheme();
@@ -382,6 +384,7 @@ function DebtRow({ d, hidden, meta, owed = true }: { d: DebtAccount; hidden: boo
   const name = debtName(d);
   const amount = formatMoney(d.balance, true);
   const type = `${debtTypeLabel(d)}${d.property ? ` on ${d.property.name}` : ""}`;
+  const fixLabel = d.needsRateReason === "unknown-carry" ? OFF_PLAN_COPY["unknown-carry"].action : OFF_PLAN_COPY["no-rate"].action;
   return (
     <View style={styles.debtRow}>
       <Pressable
@@ -407,30 +410,37 @@ function DebtRow({ d, hidden, meta, owed = true }: { d: DebtAccount; hidden: boo
       </Pressable>
       {d.aprAssumed || d.planRole === "needs-rate" ? (
         <View style={styles.rowAction}>
-          <Button size="compact" variant="secondary" title="Add rate" accessibilityLabel={`Add rate for ${name}`} onPress={() => openAccountEdit(d.id)} />
+          <Button size="compact" variant="secondary" title={fixLabel} accessibilityLabel={`${fixLabel} for ${name}`} onPress={() => openAccountEdit(d.id, d.needsRateReason === "unknown-carry" ? "carry" : undefined)} />
         </View>
       ) : null}
     </View>
   );
 }
 
-/** Cards with no rate on file: off the plan until the rate is added. */
+/** Cards off the plan for want of one fact, grouped by which fact. */
 function NeedsRate({ cards, hidden }: { cards: DebtAccount[]; hidden: boolean }) {
-  const t = useTheme();
   if (cards.length === 0) return null;
   return (
+    <>
+      <OffPlanGroup reason="no-rate" cards={cards.filter((c) => c.needsRateReason !== "unknown-carry")} hidden={hidden} />
+      <OffPlanGroup reason="unknown-carry" cards={cards.filter((c) => c.needsRateReason === "unknown-carry")} hidden={hidden} />
+    </>
+  );
+}
+
+function OffPlanGroup({ reason, cards, hidden }: { reason: NeedsRateReason; cards: DebtAccount[]; hidden: boolean }) {
+  const t = useTheme();
+  if (cards.length === 0) return null;
+  const copy = OFF_PLAN_COPY[reason];
+  return (
     <View style={styles.section}>
-      <SectionHeader trailing={cards.length > 1 ? { text: `${cards.length} cards`, color: t.contentMuted } : undefined}>Rate not on file</SectionHeader>
-      <Text style={[styles.lead, { color: t.contentMuted }]}>
-        {cards.length === 1
-          ? "We do not know what this card charges, so it is not in your payoff plan. Add the rate to see where it belongs."
-          : "We do not know what these cards charge, so they are not in your payoff plan. Add the rate to see where each one belongs."}
-      </Text>
+      <SectionHeader trailing={cards.length > 1 ? { text: `${cards.length} cards`, color: t.contentMuted } : undefined}>{copy.heading}</SectionHeader>
+      <Text style={[styles.lead, { color: t.contentMuted }]}>{cards.length === 1 ? copy.one : copy.many}</Text>
       <Card style={styles.listCard}>
         {cards.map((c, i) => (
           <Fragment key={c.id}>
             {i > 0 ? <Divider /> : null}
-            <DebtRow d={c} hidden={hidden} owed={false} meta="Rate not on file" />
+            <DebtRow d={c} hidden={hidden} owed={false} meta={copy.meta} />
           </Fragment>
         ))}
       </Card>

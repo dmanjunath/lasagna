@@ -7,6 +7,8 @@ import type { CategoryDisplay } from "@/lib/taxonomy";
 import { txnRowTone } from "@/lib/txn-row";
 import { icon, space, themedStyles, type, useTheme, weight } from "@/theme";
 import { CategoryMedallion } from "./CategoryMedallion";
+import { RowSuggestionTag } from "./suggestions/SuggestionTag";
+import { rowSuggestionOf } from "@/lib/suggestions";
 import { pressScale } from "@/ui/press";
 
 // Income (amount < 0) reads positive with a leading "+", as on the web.
@@ -88,7 +90,7 @@ function TxnRowBase({
       accessibilityState={selecting ? { checked: !!selected } : undefined}
       accessibilityActions={accessibilityActions}
       onAccessibilityAction={onAccessibilityAction}
-      accessibilityLabel={`${merchant}, ${amountText}, ${meta}${row.accountName && !hideAccount ? `, ${row.accountName}` : ""}`}
+      accessibilityLabel={`${merchant}, ${amountText}, ${meta}${row.accountName && !hideAccount ? `, ${row.accountName}` : ""}${rowSuggestionOf(row) ? `, suggestion: ${rowSuggestionOf(row)!.label}` : ""}`}
     >
       {selecting ? (
         <SymbolView
@@ -128,6 +130,7 @@ function TxnRowBase({
             </View>
           </>
         )}
+        <RowSuggestionTag suggestion={rowSuggestionOf(row)} />
       </View>
       {/* No chevron: a tap opens a sheet over the list, not a pushed screen. */}
     </Pressable>

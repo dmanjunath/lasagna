@@ -259,26 +259,30 @@ export function Segmented<T extends string>({
   options,
   onChange,
   accessibilityLabel,
+  disabled = false,
 }: {
   value: T;
   options: Array<{ value: T; label: string }>;
   onChange: (v: T) => void;
   accessibilityLabel: string;
+  /** Every segment off, the selection still shown (e.g. while what it compares is written). */
+  disabled?: boolean;
 }) {
   const t = useTheme();
   const d = useDesign();
   // A row of filled chips makes a capsule control, outlined chips a rounded one.
   const r = d.skin.chip === "filled" ? d.radius.pill : d.radius.sm;
   return (
-    <View accessibilityRole="radiogroup" accessibilityLabel={accessibilityLabel} style={[styles.seg, { backgroundColor: t.canvasSunken, borderRadius: r }]}>
+    <View accessibilityRole="radiogroup" accessibilityLabel={accessibilityLabel} style={[styles.seg, { backgroundColor: t.canvasSunken, borderRadius: r }, disabled && { opacity: 0.5 }]}>
       {options.map((o) => {
         const on = o.value === value;
         return (
           <Pressable
             key={o.value}
             onPress={() => onChange(o.value)}
+            disabled={disabled}
             accessibilityRole="radio"
-            accessibilityState={{ selected: on }}
+            accessibilityState={{ selected: on, disabled }}
             accessibilityLabel={o.label}
             style={[styles.segItem, { borderRadius: r === d.radius.pill ? r : r - 2 }, on && [styles.segOn, { backgroundColor: d.color.thumb, borderColor: t.line, boxShadow: t.shadowSm }]]}
           >

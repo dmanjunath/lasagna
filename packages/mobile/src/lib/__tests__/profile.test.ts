@@ -27,7 +27,13 @@ const profile: FinancialProfile = {
   employmentType: null,
   riskTolerance: "moderate",
   retirementAge: 65,
-  employerMatchPercent: 4,
+  employerMatchPercent: 3,
+  hasWorkplacePlan: true,
+  employerMatchText: "50% of what I put in, up to 6% of pay",
+  employerMatchRatePct: 50,
+  employerMatchLimitPct: 6,
+  employerMatchSource: "model",
+  employerMatchReadAt: "2026-11-27T10:00:00.000Z",
   dependentCount: null,
   hasHDHP: null,
   isPSLFEligible: true,
@@ -43,7 +49,7 @@ test("rows show stored values in words and mute what is not set", () => {
     { label: "Risk tolerance", value: "Moderate", muted: false },
     { label: "Dependents", value: "Not set", muted: true },
   ]);
-  expect(incomeRows(profile).map((r) => r.value)).toEqual(["$85,000/yr", "Not set", "4%"]);
+  expect(incomeRows(profile).map((r) => r.value)).toEqual(["$85,000/yr", "Not set", "Yes", "50% up to 6% of pay", "Not set"]);
   expect(personalRows(null).every((r) => r.muted)).toBe(true);
 });
 
@@ -70,7 +76,51 @@ test("save sends each section's fields as the web does", () => {
     hasHDHP: false,
     isPSLFEligible: true,
   });
-  expect(updatesFor("income", { ...f, employerMatchPercent: "" })).toEqual({ annualIncome: 85000, employerMatchPercent: null, employmentType: "w2" });
+  expect(updatesFor("income", f)).toEqual({
+    annualIncome: 85000, hasWorkplacePlan: true, employerMatchText: "50% of what I put in, up to 6% of pay",
+    workplaceContributionPercent: null, employmentType: "w2",
+  });
+});
+
+test("the workplace plan, the match and the contribution show and save only with a plan", () => {
+  const withIt = { ...profile, workplaceContributionPercent: 6 };
+  expect(incomeRows(withIt).map((r) => [r.label, r.value])).toEqual([
+    ["Gross income", "$85,000/yr"], ["Employment type", "Not set"], ["Workplace plan", "Yes"],
+    ["Employer match", "50% up to 6% of pay"], ["Your contribution", "6%"],
+  ]);
+  expect(incomeRows(profile)[4]).toEqual({ label: "Your contribution", value: "Not set", muted: true });
+  // No plan: no match or contribution rows.
+  const none = { ...profile, hasWorkplacePlan: false, employerMatchRatePct: null, employerMatchLimitPct: null };
+  expect(incomeRows(none).map((r) => [r.label, r.value])).toEqual([
+    ["Gross income", "$85,000/yr"], ["Employment type", "Not set"], ["Workplace plan", "No"],
+  ]);
+  const f = formFrom(withIt);
+  expect(f.workplaceContributionPercent).toBe("6");
+  expect(updatesFor("income", f).workplaceContributionPercent).toBe(6);
+  // No clears it, and sends the plan answer only.
+  const no = { ...f, match: { ...f.match, plan: "no" as const } };
+  expect(updatesFor("income", no)).toEqual({ annualIncome: 85000, hasWorkplacePlan: false, workplaceContributionPercent: null, employmentType: "w2" });
+  expect(formErrors("income", { ...f, workplaceContributionPercent: "101" })).toEqual({
+    errors: { workplaceContributionPercent: "Your contribution must be between 0 and 100% of your pay." },
+    blocking: true,
+  });
+  // A hidden field (No) is never checked, so it never blocks Save.
+  expect(formErrors("income", { ...no, workplaceContributionPercent: "101" })).toEqual({ errors: {}, blocking: false });
+});
+
+test("the match numbers are sent only once typed, and held to their ranges", () => {
+  const f = formFrom(profile);
+  const edited = { ...f, match: { ...f.match, limit: "5", numbersTouched: true } };
+  expect(updatesFor("income", edited)).toMatchObject({ employerMatchRatePct: 50, employerMatchLimitPct: 5 });
+  expect(updatesFor("income", f)).not.toHaveProperty("employerMatchRatePct");
+  expect(updatesFor("income", f)).not.toHaveProperty("employerMatchPercent");
+  expect(formErrors("income", { ...f, match: { ...f.match, limit: "101", numbersTouched: true } })).toEqual({
+    errors: { matchLimit: "The match limit is between 0 and 100% of your pay." },
+    blocking: true,
+  });
+  expect(formErrors("income", { ...f, match: { ...f.match, rate: "201", numbersTouched: true } }).errors).toEqual({
+    matchRate: "The match rate is between 0 and 200%.",
+  });
 });
 
 test("validation names each bad field and blocks only on an underage birth date", () => {
@@ -81,7 +131,6 @@ test("validation names each bad field and blocks only on an underage birth date"
   expect(Object.keys(r.errors).sort()).toEqual(["dateOfBirth", "dependentCount", "retirementAge", "stateOfResidence"]);
   expect(r.blocking).toBe(true);
   expect(formErrors("personal", { ...bad, dateOfBirth: "2008-11-22" }, today).blocking).toBe(false);
-  expect(formErrors("income", { ...bad, employerMatchPercent: "101" }, today).errors).toEqual({ employerMatchPercent: "Employer match is between 0 and 100%." });
   expect(formErrors("personal", formFrom(profile), today).errors).toEqual({});
 });
 

@@ -20,6 +20,7 @@ export type TxnQueryFilters = Omit<NonNullable<TxnQueryBody["filters"]>, "direct
   excluded?: boolean;
   recurring?: boolean;
   source?: "bank" | "manual";
+  hasSuggestion?: boolean;
 };
 
 export interface TxnFilters {
@@ -41,6 +42,8 @@ export interface TxnFilters {
   excluded: TriState;
   recurring: TriState;
   source: TxnSource;
+  /** Only rows with a pending suggestion (the Spending page's pill, the API's own links). */
+  hasSuggestion?: boolean;
   /** Only the Transactions list orders by it. */
   sort: SortKey;
 }
@@ -67,7 +70,7 @@ export const EMPTY_FILTERS: TxnFilters = {
 
 /** Any status filter narrows the list. */
 export function isStatusActive(f: TxnFilters): boolean {
-  return f.pending !== "any" || f.excluded !== "any" || f.recurring !== "any" || f.source !== "any";
+  return f.pending !== "any" || f.excluded !== "any" || f.recurring !== "any" || f.source !== "any" || !!f.hasSuggestion;
 }
 
 export function amountRangeInverted(f: TxnFilters): boolean {
@@ -171,6 +174,7 @@ export function filtersToQuery(f: TxnFilters, now: Date = new Date()): TxnQueryF
     if (f[key] !== "any") result[key] = f[key] === "only";
   }
   if (f.source !== "any") result.source = f.source;
+  if (f.hasSuggestion) result.hasSuggestion = true;
   return result;
 }
 
@@ -272,6 +276,7 @@ export function filtersFromParams(params: Record<string, string | string[] | und
   filters.recurring = tri(get("recurring"));
   const source = get("source");
   if (source === "bank" || source === "manual") filters.source = source;
+  if (get("hasSuggestion") === "true") filters.hasSuggestion = true;
   const sort = get("sort");
   if (isSortKey(sort)) filters.sort = sort;
   const amountOp = get("amountOp");
@@ -325,6 +330,7 @@ export function filtersToSearchParams(f: TxnFilters): string {
     if (f[key] !== "any") parts.push(`${key}=${f[key] === "only"}`);
   }
   if (f.source !== "any") parts.push(`source=${f.source}`);
+  if (f.hasSuggestion) parts.push("hasSuggestion=true");
   if (f.sort !== "newest") parts.push(`sort=${f.sort}`);
   return parts.join("&");
 }
@@ -335,7 +341,7 @@ export function filtersToSearchParams(f: TxnFilters): string {
  */
 export function filtersToParams(f: TxnFilters): Record<string, string | string[] | undefined> {
   const q = parseQueryAll(filtersToSearchParams(f));
-  const keys = ["search", "categories", "excludeCategories", "accountIds", "kind", "amountOp", "amountMin", "amountMax", "startDate", "endDate", "pending", "excluded", "recurring", "source", "sort"];
+  const keys = ["search", "categories", "excludeCategories", "accountIds", "kind", "amountOp", "amountMin", "amountMax", "startDate", "endDate", "pending", "excluded", "recurring", "source", "hasSuggestion", "sort"];
   return {
     ...Object.fromEntries(keys.map((k) => [k, q[k] as string | undefined])),
     // Every name its own value: one merchant is a string, several an array.
@@ -534,6 +540,7 @@ export function filterChips(f: TxnFilters, groups: TaxonomyGroup[], accounts: Ch
     if (f[key] !== "any") chips.push(plain(key, f[key] === "only" ? only : hide, { ...f, [key]: "any" }));
   }
   if (f.source !== "any") chips.push(plain("source", SOURCE_LABELS[f.source], { ...f, source: "any" }));
+  if (f.hasSuggestion) chips.push(plain("suggestion", "Has a suggestion", { ...f, hasSuggestion: false }));
   if (f.sort !== "newest") chips.push(plain("sort", SORT_LABELS[f.sort], { ...f, sort: "newest" }));
   // Money in or out has no chip: the pills on the page show it.
   return chips;

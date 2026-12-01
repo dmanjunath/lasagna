@@ -1,7 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { useState } from "react";
-import { ActivityIndicator, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import {
+  ASK_LIMIT, ASK_RATE, MATCH_RATE_OPTIONS, MATCH_TEXT_MAX, MATCH_TEXT_PLACEHOLDER,
+  matchDraftFrom, matchFormView, pickRate, rateChoice, type MatchDraft, type PlanAnswer, type RateChoice,
+} from "@web/lib/employer-match";
+import { useTheme as useDesign } from "@/design";
 import { saveErrorText } from "@/api/client";
 import { profileApi } from "@/api/profile";
 import { ChoicePage, DateRow, InputRow, ToggleRow } from "@/components/accounts/FormFields";
@@ -21,9 +26,9 @@ import {
   type ProfileForm,
   type ProfileSection,
 } from "@/lib/profile";
-import { useTheme } from "@/theme";
+import { space, themedStyles, type, useTheme, weight } from "@/theme";
 import { committed } from "@/ui/feedback";
-import { Divider, formStyles, Group, NavRow, SectionHeader, SheetBar } from "@/ui/Form";
+import { Divider, formStyles, Group, NavRow, SectionHeader, Segmented, SheetBar } from "@/ui/Form";
 import { useDiscardGuard } from "@/ui/sheet";
 import { ErrorState } from "@/ui/State";
 
@@ -50,10 +55,14 @@ export default function ProfileEditSheet({ section }: { section: ProfileSection 
 
 type Page = "form" | "filing" | "risk" | "employment";
 
-function Editor({ section, stored }: { section: ProfileSection; stored: FinancialProfile | null }) {
+function Editor({ section, stored: loaded }: { section: ProfileSection; stored: FinancialProfile | null }) {
   const t = useTheme();
+  const d = useDesign();
   const qc = useQueryClient();
-  const [initial] = useState(() => formFrom(stored));
+  // What the API holds, updated by a save that read the match's words, which
+  // then shows here under them (spec §11).
+  const [stored, setStored] = useState(loaded);
+  const [initial, setInitial] = useState(() => formFrom(loaded));
   const [form, setForm] = useState<ProfileForm>(initial);
   const set = (patch: Partial<ProfileForm>) => setForm((f) => ({ ...f, ...patch }));
   const [page, setPage] = useState<Page>("form");
@@ -62,14 +71,17 @@ function Editor({ section, stored }: { section: ProfileSection; stored: Financia
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
   const leave = useDiscardGuard(dirty && !saving);
   const { errors, blocking } = formErrors(section, form);
+  const setMatch = (patch: Partial<MatchDraft>) => setForm((f) => ({ ...f, match: { ...f.match, ...patch } }));
+  const matchView = matchFormView(form.match, stored);
   const maxDob = latestAdultBirthDate();
 
   const save = async () => {
     if (!dirty) return router.back();
     setSaving(true);
     setError(null);
+    let res;
     try {
-      await profileApi.update(updatesFor(section, form));
+      res = await profileApi.update(updatesFor(section, form));
     } catch (e) {
       setError(saveErrorText(e, "Couldn't save your changes. Check them and try again."));
       setSaving(false);
@@ -77,6 +89,15 @@ function Editor({ section, stored }: { section: ProfileSection; stored: Financia
     }
     // The figures feed the journey, the retirement plan and the goals.
     for (const key of [["financial-profile"], ["household-profiles"], ["financial-path"]]) void qc.invalidateQueries({ queryKey: key });
+    // A save that read the match's words stays open on what was read. The next Save closes.
+    if (res.matchRead && res.financialProfile) {
+      const next = { ...form, match: matchDraftFrom(res.financialProfile) };
+      setStored(res.financialProfile);
+      setForm(next);
+      setInitial(next);
+      setSaving(false);
+      return;
+    }
     leave();
     committed("Changes saved");
   };
@@ -149,11 +170,103 @@ function Editor({ section, stored }: { section: ProfileSection; stored: Financia
               <NavRow label="Employment type" value={labelOf(EMPLOYMENT_OPTIONS, form.employmentType)} onPress={() => setPage("employment")} />
               <Divider />
               <InputRow label="Annual gross income" value={form.annualIncome} onChange={(v) => set({ annualIncome: wholeNumber(v).slice(0, 10) })} placeholder="72,000" keyboardType="number-pad" money />
-              <Divider />
-              <InputRow label="Employer match (%)" value={form.employerMatchPercent} onChange={(v) => set({ employerMatchPercent: decimalNumber(v).slice(0, 5) })} placeholder="4" keyboardType="decimal-pad" />
             </Group>
           </View>
         )}
+        {section === "income" ? (
+          <>
+            <View style={formStyles.section}>
+              <SectionHeader>Workplace retirement plan</SectionHeader>
+              <Segmented<PlanAnswer>
+                accessibilityLabel="Do you have a workplace retirement plan?"
+                value={form.match.plan}
+                onChange={(plan) => setMatch({ plan })}
+                options={[
+                  { value: "yes", label: "Yes" },
+                  { value: "no", label: "No" },
+                ]}
+              />
+            </View>
+            {form.match.plan === "yes" ? (
+              <>
+                <View style={formStyles.section}>
+                  <SectionHeader>How does your employer match?</SectionHeader>
+                  {/* The theme's inset fill, as the tax sheet's text box. */}
+                  <View style={{ backgroundColor: d.color.surfaceInset, borderRadius: d.radius.md }}>
+                    <TextInput
+                      value={form.match.text}
+                      onChangeText={(text) => setMatch({ text })}
+                      multiline
+                      maxLength={MATCH_TEXT_MAX}
+                      placeholder={MATCH_TEXT_PLACEHOLDER}
+                      placeholderTextColor={t.contentFaint}
+                      keyboardAppearance={t.keyboard}
+                      selectionColor={t.brandInk}
+                      accessibilityLabel="How does your employer match?"
+                      style={[styles.textarea, { color: t.content }]}
+                    />
+                  </View>
+                  {matchView.line ? (
+                    <View style={styles.readRow}>
+                      <Text style={[formStyles.footnote, styles.readLine, { color: t.contentSecondary }]} accessibilityLiveRegion="polite">
+                        {matchView.line}
+                      </Text>
+                      {matchView.canEdit ? (
+                        <Pressable onPress={() => setMatch({ editing: true })} accessibilityRole="button" accessibilityLabel="Edit employer match" hitSlop={12}>
+                          <Text style={[formStyles.footnote, weight.semibold, styles.readEdit, { color: t.brandInk }]}>Edit</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : form.match.text.trim() === "" ? (
+                    <Text style={[formStyles.footnote, { color: t.contentMuted }]}>Leave this blank if you do not know it.</Text>
+                  ) : null}
+                </View>
+                {matchView.askRate ? (
+                  <View style={formStyles.section}>
+                    <SectionHeader>{ASK_RATE}</SectionHeader>
+                    <Segmented<RateChoice>
+                      accessibilityLabel={ASK_RATE}
+                      value={rateChoice(form.match) as RateChoice}
+                      onChange={(c) => setMatch(pickRate(form.match, c))}
+                      options={MATCH_RATE_OPTIONS}
+                    />
+                    {rateChoice(form.match) === "other" ? (
+                      <Group>
+                        <InputRow
+                          label="Match rate (%)"
+                          value={form.match.rate}
+                          onChange={(v) => setMatch({ rate: decimalNumber(v).slice(0, 6), numbersTouched: true })}
+                          keyboardType="decimal-pad"
+                        />
+                      </Group>
+                    ) : null}
+                  </View>
+                ) : null}
+                <View style={formStyles.section}>
+                  <Group>
+                    {matchView.askLimit ? (
+                      <>
+                        <InputRow
+                          label={ASK_LIMIT}
+                          value={form.match.limit}
+                          onChange={(v) => setMatch({ limit: decimalNumber(v).slice(0, 5), numbersTouched: true })}
+                          keyboardType="decimal-pad"
+                        />
+                        <Divider />
+                      </>
+                    ) : null}
+                    <InputRow
+                      label="What % of your pay do you put in?"
+                      value={form.workplaceContributionPercent}
+                      onChange={(v) => set({ workplaceContributionPercent: decimalNumber(v).slice(0, 5) })}
+                      keyboardType="decimal-pad"
+                    />
+                  </Group>
+                </View>
+              </>
+            ) : null}
+          </>
+        ) : null}
         {problems.map((p) => (
           <Text key={p} style={[formStyles.error, { color: t.negative }]}>
             {p}
@@ -164,3 +277,11 @@ function Editor({ section, stored }: { section: ProfileSection; stored: Financia
     </>
   );
 }
+
+const styles = themedStyles(() => StyleSheet.create({
+  textarea: { ...type.body, minHeight: 88, paddingHorizontal: space.rowInset, paddingVertical: 12, textAlignVertical: "top" },
+  // The read on the left, Edit at the trailing edge, as a row's action.
+  readRow: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
+  readLine: { flex: 1, paddingRight: 0 },
+  readEdit: { paddingLeft: 0 },
+}));

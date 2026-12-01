@@ -35,6 +35,8 @@ export function useActionVerbs() {
         return;
       }
       drop(row.id);
+      // The journey lists done actions under their stage.
+      void qc.invalidateQueries({ queryKey: ["insights-done"] });
       setDone((d) => [...d, row]);
       committed("Marked done");
     },

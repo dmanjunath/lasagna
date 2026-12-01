@@ -1,19 +1,19 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { accountsApi, invalidateAccounts, useItems } from "@/api/accounts";
 import { debtApi } from "@/api/debt";
 import { saveErrorText } from "@/api/client";
 import { AddressField, ChoicePage, DateRow, InputRow, ToggleRow, ValueSourceSection } from "@/components/accounts/FormFields";
-import { editFormFrom, loanFields, type DebtFallback, loanTypeOf, savePlan, typeKey, typeOptionsFor, type EditForm } from "@/lib/account-edit";
+import { CARRY_CHOICES, editFormFrom, loanFields, type DebtFallback, loanTypeOf, savePlan, typeKey, typeOptionsFor, type EditForm } from "@/lib/account-edit";
 import { displayName, effectiveBalance, findAccount, isDebtType, isManualItem, type Item, type ItemAccount } from "@/lib/account-list";
 import { markAccountDeleted } from "@/lib/account-sheets";
 import { moneyInput } from "@/lib/add-account";
 import { formatMoney } from "@/lib/format";
 import { space, themedStyles, type, useTheme, weight } from "@/theme";
 import { committed, failed } from "@/ui/feedback";
-import { Divider, formStyles, Group, NavRow, SectionHeader, SheetBar } from "@/ui/Form";
+import { CheckRow, Divider, formStyles, Group, NavRow, SectionHeader, SheetBar } from "@/ui/Form";
 import { useDiscardGuard } from "@/ui/sheet";
 import { EmptyState } from "@/ui/State";
 import { pressFeedback } from "@/ui/press";
@@ -24,7 +24,7 @@ import { pressFeedback } from "@/ui/press";
  * overrides, loan details, the linked property, rental economics, and Delete
  * for an account entered by hand.
  */
-export default function AccountEditSheet({ id }: { id: string }) {
+export default function AccountEditSheet({ id, focus }: { id: string; focus?: string }) {
   const items = useItems();
   const found = items.data ? findAccount(items.data.items, id) : null;
   // The payoff plan's rate and minimum, so the form starts from the figures Loan details shows.
@@ -37,12 +37,12 @@ export default function AccountEditSheet({ id }: { id: string }) {
     );
   }
   if (!found) return <EmptyState gutter title="This account isn't available" action={{ title: "Close", onPress: () => router.back() }} />;
-  return <Editor key={id} account={found.account} item={found.item} items={items.data!.items} debt={debts.data?.debts.find((x) => x.id === id) ?? null} />;
+  return <Editor key={id} account={found.account} item={found.item} items={items.data!.items} debt={debts.data?.debts.find((x) => x.id === id) ?? null} focus={focus} />;
 }
 
 type Page = "form" | "type" | "property";
 
-function Editor({ account: a, item, items, debt }: { account: ItemAccount; item: Item; items: Item[]; debt: DebtFallback }) {
+function Editor({ account: a, item, items, debt, focus }: { account: ItemAccount; item: Item; items: Item[]; debt: DebtFallback; focus?: string }) {
   const t = useTheme();
   const qc = useQueryClient();
   const manual = isManualItem(item);
@@ -56,6 +56,9 @@ function Editor({ account: a, item, items, debt }: { account: ItemAccount; item:
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Opened from "Add details" (focus=carry): scroll once to How you pay this card.
+  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const toCarry = useRef(focus === "carry");
 
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
   const leave = useDiscardGuard(dirty && !saving && !deleting);
@@ -165,6 +168,7 @@ function Editor({ account: a, item, items, debt }: { account: ItemAccount; item:
         right={{ title: "Save", strong: true, busy: saving, disabled: deleting, onPress: () => void save() }}
       />
       <ScrollView
+        ref={scroll}
         contentInsetAdjustmentBehavior="never"
         contentContainerStyle={formStyles.body}
         keyboardShouldPersistTaps="handled"
@@ -267,6 +271,31 @@ function Editor({ account: a, item, items, debt }: { account: ItemAccount; item:
                   </View>
                 ))}
             </Group>
+          </View>
+        ) : null}
+
+        {a.type === "credit" ? (
+          <View
+            style={formStyles.section}
+            onLayout={(e) => {
+              if (!toCarry.current) return;
+              toCarry.current = false;
+              const y = Math.max(0, e.nativeEvent.layout.y - 12);
+              setTimeout(() => scroll.current?.scrollTo({ y, animated: true }), 350);
+            }}
+          >
+            <SectionHeader>How you pay this card</SectionHeader>
+            <Group>
+              {CARRY_CHOICES.map((c, i) => (
+                <View key={c.value}>
+                  {i > 0 ? <Divider /> : null}
+                  <CheckRow label={c.label} checked={form.carryAnswer === c.value} onPress={() => set({ carryAnswer: c.value })} />
+                </View>
+              ))}
+            </Group>
+            <Text style={[formStyles.footnote, { color: t.contentMuted }]}>
+              A card you pay in full stays off your payoff plan. A card that carries a balance goes on it.
+            </Text>
           </View>
         ) : null}
 

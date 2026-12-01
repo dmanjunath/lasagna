@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toActionRow } from "@web/lib/action-rows";
 import { useEffect, useMemo, useState } from "react";
 import { Alert, StyleSheet, Text, View } from "react-native";
@@ -6,6 +6,7 @@ import { insightsApi } from "@/api/home";
 import { ActionGroup, ActionGroupSkeleton } from "@/components/actions/ActionGroup";
 import { CaughtUpCard } from "@/components/actions/CaughtUpCard";
 import { useActionVerbs } from "@/components/actions/useActionVerbs";
+import { SuggestionsRow } from "@/components/suggestions/SuggestionsRow";
 import { ALL_AREAS, areaFilters, bandOf, bandRows, canRefresh, inArea, updatedLine } from "@/lib/actions";
 import { ScopePills } from "@/components/transactions/ScopeRow";
 import { space, themedStyles, type, useTheme } from "@/theme";
@@ -22,6 +23,7 @@ import { EmptyState, ErrorState } from "@/ui/State";
 export default function ActionsScreen() {
   const t = useTheme();
   const q = useQuery({ queryKey: ["insights"], queryFn: insightsApi.list });
+  const qc = useQueryClient();
   const verbs = useActionVerbs();
   const [area, setArea] = useState(ALL_AREAS);
   const [pulling, setPulling] = useState(false);
@@ -62,7 +64,7 @@ export default function ActionsScreen() {
   const onPull = async () => {
     setPulling(true);
     try {
-      await q.refetch();
+      await Promise.all([q.refetch(), qc.invalidateQueries({ queryKey: ["suggestions"] })]);
     } finally {
       setPulling(false);
     }
@@ -74,6 +76,8 @@ export default function ActionsScreen() {
   return (
     <>
       <ScreenScroll title="Actions" refreshing={pulling} onRefresh={() => void onPull()}>
+        {/* The plan writer's suggestions, counted by code: shown while there are any, whatever the actions below. */}
+        <SuggestionsRow />
         {q.isPending || refreshing ? (
           <>
             <ActionGroupSkeleton rows={2} hero />

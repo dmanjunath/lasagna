@@ -29,7 +29,7 @@ import {
   upcomingBill,
 } from "@/lib/home";
 import { actionSentence, netWorthChange, quickLinks } from "@/lib/home-briefing";
-import { currentStep, stepHelpPrompt } from "@/lib/journey";
+import { currentStage, stageHelpPrompt } from "@/lib/journey";
 import { openPath } from "@/lib/navigation";
 import { hideSplashOnce } from "@/lib/splash";
 import { AccountButton } from "@/shell/NavButtons";
@@ -104,11 +104,11 @@ export default function Home() {
   };
 
   // ── Journey ───────────────────────────────────────────────────────────────
-  // The journey page marks steps the same way. The card moves on to another step, so the toast's Undo is the way back.
+  // The journey screen ticks stages the same way. The card moves on, so the toast's Undo is the way back.
   const { mark } = useStepMark();
-  const markStep = async (status: "done" | "not_applicable") => {
-    const step = currentStep(d.path.data);
-    if (step) await mark(step, status);
+  const markStep = async () => {
+    const stage = currentStage(d.path.data);
+    if (stage) await mark(stage, "done");
   };
 
   // ── This month ────────────────────────────────────────────────────────────
@@ -204,11 +204,11 @@ export default function Home() {
                   loading={d.path.isPending}
                   onAllSteps={() => openPath("/financial-level")}
                   onHelp={() => {
-                    const step = currentStep(d.path.data);
-                    if (step) openChat(stepHelpPrompt(step));
+                    const stage = currentStage(d.path.data);
+                    if (stage) openChat(stageHelpPrompt(stage), stage.title);
                   }}
-                  onDid={() => markStep("done")}
-                  onSetAside={() => markStep("not_applicable")}
+                  onDid={markStep}
+                  canMark={!user?.isDemo}
                   onSetupProfile={() => openPath("/profile")}
                 />
                 {hasComposition(breakdown) ? <NetWorthCard breakdown={breakdown} onView={() => openPath("/accounts")} /> : null}

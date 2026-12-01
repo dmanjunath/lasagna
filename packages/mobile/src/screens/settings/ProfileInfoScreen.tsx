@@ -3,6 +3,7 @@ import { Stack } from "expo-router";
 import { useState } from "react";
 import { profileApi } from "@/api/profile";
 import { DetailRows, ScreenLead } from "@/components/profile/SettingsParts";
+import { SurfacePanels } from "@/components/suggestions/SurfacePanels";
 import { useAmountsHidden } from "@/lib/hide-amounts";
 import { pushInTab } from "@/lib/navigation";
 import { incomeRows, personalRows, SECTION_TITLE, type ProfileSection } from "@/lib/profile";
@@ -41,7 +42,11 @@ export default function ProfileInfoScreen({ section }: { section: ProfileSection
         {failed ? (
           <ErrorState compact title="Couldn't load your profile" error={profile.error} onRetry={() => void profile.refetch()} />
         ) : (
-          <DetailRows rows={rows} loading={profile.isPending} />
+          <>
+            <DetailRows rows={rows} loading={profile.isPending} />
+            {/* The employer match and contribution live here: their suggestions sit with them. */}
+            {section === "income" ? <SurfacePanels surface="profile" /> : null}
+          </>
         )}
       </ScreenScroll>
     </>

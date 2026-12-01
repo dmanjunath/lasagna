@@ -9,6 +9,7 @@ import {
   extraInvalid,
   formatDuration,
   heroSentence,
+  OFF_PLAN_COPY,
   orderStatement,
   parseExtra,
   paymentLine,
@@ -147,4 +148,29 @@ test("the composition bar takes the six largest, the debt color first", () => {
     ["Auto Loan ••8675", 62, 3],
     ["Credit Card ••5087", 38, 2],
   ]);
+});
+
+test("a card the check could not call is off the plan for its own reason", () => {
+  const page = toDebtPage({
+    debts: [
+      api({ id: "norate", planRole: "needs-rate", interestRate: null, needsRateReason: "no-rate" }),
+      api({ id: "unclear", planRole: "needs-rate", interestRate: 22, needsRateReason: "unknown-carry" }),
+      // An older API sends no reason: it can only be the missing rate.
+      api({ id: "old", planRole: "needs-rate", interestRate: null }),
+    ],
+    totalDebt: 3000,
+    monthlyInterest: 0,
+  });
+  expect(page.needsRate.map((d) => [d.id, d.needsRateReason])).toEqual([
+    ["norate", "no-rate"],
+    ["unclear", "unknown-carry"],
+    ["old", "no-rate"],
+  ]);
+  expect(debtFacts(page)).toEqual(["0 accounts", "Rate not on file for 2 cards", "Balance unclear for 1 card"]);
+  expect(OFF_PLAN_COPY["unknown-carry"].one).toContain("We could not tell whether you carry a balance");
+  expect(OFF_PLAN_COPY["unknown-carry"].action).toBe("Add details");
+});
+
+test("a debt on the plan carries no reason", () => {
+  expect(toDebtPage(seeded).payoff.every((d) => d.needsRateReason === null)).toBe(true);
 });

@@ -9,7 +9,9 @@ export type Passkey = { id: string; deviceName: string | null; createdAt: string
 
 export const profileApi = {
   get: () => request<{ financialProfile: FinancialProfile | null }>("/settings/financial-profile"),
-  update: (data: Partial<FinancialProfile>) => patch<{ ok: boolean }>("/settings/financial-profile", data),
+  // `financialProfile` and `matchRead` are absent from an API older than migration 0045.
+  update: (data: Partial<FinancialProfile>) =>
+    patch<{ ok: boolean; financialProfile?: FinancialProfile; matchRead?: boolean }>("/settings/financial-profile", data),
 };
 
 export const householdApi = {

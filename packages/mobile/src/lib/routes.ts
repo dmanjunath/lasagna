@@ -1,7 +1,7 @@
 // Web paths that have a native screen pushed inside the current tab. Everything
 // else opens in the web fallback. Each ported screen adds its path here. A tab
 // root listed here (Spending) is also pushed natively when a link stays in its tab.
-const NATIVE_PATHS = new Set(["/transactions", "/spending", "/insights", "/accounts", "/goals", "/chat", "/financial-level", "/profile", "/debt", "/portfolio", "/tax"]);
+const NATIVE_PATHS = new Set(["/transactions", "/spending", "/insights", "/accounts", "/goals", "/chat", "/financial-level", "/profile", "/debt", "/portfolio", "/tax", "/scenarios"]);
 
 /**
  * Where a /profile link lands, by the section its hash names (the web's
@@ -41,11 +41,19 @@ const PROFILE_HASH: Record<string, string> = {
  * Native screens with an id in the path: an account (/accounts/:id), and its
  * settings (/accounts/:id/edit), which open as a sheet over the account. A
  * goal (/goals/:id, and the older /plans/savings/:id it replaced), and New
- * goal (/goals/new?kind=), which is a sheet. Returns the app route and any
+ * goal (/goals/new?kind=), which is a sheet. A financial scenario
+ * (/scenarios/:id, and the old /financial-plans/:id, /financial-plans and
+ * /plans links, which land on Financial scenarios). A journey stage
+ * (/financial-level/:key), which is the journey's ?step=. Returns the app route and any
  * query the route adds.
  */
 function nativeWithId(pathname: string): { route: string; query: string } | null {
   if (pathname === "/goals/new") return { route: "/goal-form", query: "" };
+  if (pathname === "/plans" || pathname === "/financial-plans") return { route: "/scenarios", query: "" };
+  const scenario = /^\/(?:scenarios|financial-plans)\/([^/]+)$/.exec(pathname);
+  if (scenario) return { route: `/scenarios/${scenario[1]}`, query: "" };
+  const stage = /^\/financial-level\/([^/]+)$/.exec(pathname);
+  if (stage) return { route: "/financial-level", query: `step=${stage[1]}` };
   const goal = /^\/(?:goals|plans\/savings)\/([^/]+)$/.exec(pathname);
   if (goal) return { route: `/goals/${goal[1]}`, query: "" };
   const m = /^\/accounts\/([^/]+)(\/edit)?$/.exec(pathname);
@@ -112,6 +120,12 @@ const webParams = (search: string, hash = "") => {
   return parts.length ? `?${parts.join("&")}` : "";
 };
 
+/** The web fallback for a path that also has a native screen: a migrated freeform report is the web page's to draw. */
+export function webFallbackHref(path: string, tab: TabGroup): string {
+  const { pathname, search, hash } = splitPath(path);
+  return `/${tab}/web${pathname}${webParams(search, hash)}`;
+}
+
 /** The web path a fallback screen loads, from its route params. */
 export function webStartPath(pathname: string, q?: string, h?: string): string {
   return `${pathname}${q ? `?${q}` : ""}${h ? `#${h}` : ""}`;
@@ -169,10 +183,11 @@ export const SHEET_ROUTES = [
   "set-password",
   "household-invite",
   "delete-account",
-  "journey-why",
   "holding",
   "tax-add",
   "tax-document",
+  "scenario-write",
+  "scenario-versions",
 ] as const;
 
 /** Whether the screen on top (the route's segments) is a sheet: a sheet's own screen, or the transaction detail sheet. */

@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { SuggestionModeBar } from "@/components/suggestions/SuggestionMode";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Stack } from "expo-router";
 import { SymbolView } from "expo-symbols";
@@ -11,6 +12,7 @@ import { txnApi } from "@/api/transactions";
 import { AccountRow } from "@/components/accounts/AccountRow";
 import { InstIcon } from "@/components/accounts/InstIcon";
 import { TrendCard } from "@/components/accounts/TrendCard";
+import { useEntitySuggestions } from "@/components/suggestions/useSuggestions";
 import { RecentActivityCard } from "@/components/home/RecentActivityCard";
 import {
   accountCountText,
@@ -60,6 +62,8 @@ export default function AccountsScreen({ query, root }: { query?: string; root: 
   const plaid = usePlaidPhase();
 
   const items = useItems();
+  // Each account's pending suggestion, as a tag on its row.
+  const suggestions = useEntitySuggestions("accounts");
   const facts = useQuery({ queryKey: ["facts"], queryFn: homeApi.facts });
   const history = useQuery({ queryKey: ["net-worth-history"], queryFn: homeApi.netWorthHistory });
   const recent = useQuery({
@@ -142,6 +146,7 @@ export default function AccountsScreen({ query, root }: { query?: string; root: 
       </Stack.Toolbar>
 
       <ScreenScroll title="Accounts" root={root} refreshing={pulling} onRefresh={() => void onPull()}>
+        <SuggestionModeBar surface="accounts" />
         {items.isPending ? (
           <>
             <CardSkeleton lines={6} />
@@ -217,7 +222,7 @@ export default function AccountsScreen({ query, root }: { query?: string; root: 
                       {g.rows.map((r, i) => (
                         <Fragment key={r.account.id}>
                           {i > 0 ? <Divider inset={space.rowInset + 52} /> : null}
-                          <AccountRow row={r} onPress={open} hidden={hidden} />
+                          <AccountRow row={r} onPress={open} hidden={hidden} suggestion={suggestions.get(r.account.id)?.[0]?.label} />
                         </Fragment>
                       ))}
                     </Card>
@@ -264,7 +269,7 @@ export default function AccountsScreen({ query, root }: { query?: string; root: 
                         {g.rows.map((r) => (
                           <Fragment key={r.account.id}>
                             <Divider />
-                            <AccountRow row={r} onPress={open} hidden={hidden} hideIcon />
+                            <AccountRow row={r} onPress={open} hidden={hidden} hideIcon suggestion={suggestions.get(r.account.id)?.[0]?.label} />
                           </Fragment>
                         ))}
                       </Card>

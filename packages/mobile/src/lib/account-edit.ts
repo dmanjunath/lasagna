@@ -38,6 +38,15 @@ export function typeOptionsFor(a: Pick<ItemAccount, "type" | "subtype">): TypeOp
     : [{ label: accountTypeLabel(a.type, a.subtype), type: a.type, subtype: a.subtype }, ...ACCOUNT_TYPE_CATALOG];
 }
 
+/** The card details form's two-way answer. "" until the user has given one. */
+export type CarryAnswer = "" | "pays-in-full" | "carries-balance";
+
+/** The answer's two rows, in the order the web's card form lists them. */
+export const CARRY_CHOICES: Array<{ value: Exclude<CarryAnswer, "">; label: string }> = [
+  { value: "pays-in-full", label: "I pay this in full each month" },
+  { value: "carries-balance", label: "I carry a balance on this card" },
+];
+
 export interface EditForm {
   name: string;
   typeKey: string;
@@ -52,6 +61,8 @@ export interface EditForm {
   loanTermYears: string;
   repaymentPlanType: string;
   purchaseApr: string;
+  /** Credit cards only: how the user says they pay it. */
+  carryAnswer: CarryAnswer;
   linkedPropertyId: string;
   address: string;
   placeId: string;
@@ -64,8 +75,11 @@ export interface EditForm {
   ownValue: string;
 }
 
-/** The figures the Debt page and Loan details use when the account's own details are empty (/accounts/debts). */
-export type DebtFallback = { interestRate: number | null; minimumPayment: number } | null | undefined;
+/** The figures the Debt page and Loan details use when the account's own details are empty, and the user's carry answer (/accounts/debts). */
+export type DebtFallback =
+  | { interestRate: number | null; minimumPayment: number; paidInFullMonthly?: boolean; carriesBalanceByUser?: boolean }
+  | null
+  | undefined;
 
 export function editFormFrom(a: ItemAccount, debt?: DebtFallback): EditForm {
   const meta = metaOf(a);
@@ -92,6 +106,8 @@ export function editFormFrom(a: ItemAccount, debt?: DebtFallback): EditForm {
     loanTermYears: num(meta.loanTermYears),
     repaymentPlanType: typeof meta.repaymentPlanType === "string" ? meta.repaymentPlanType : "",
     purchaseApr: (purchase !== undefined ? String(purchase) : "") || apr || rateFallback,
+    // The user's own answer, off the Debt page's row. Paid in full wins, as it does on the server.
+    carryAnswer: a.type !== "credit" ? "" : debt?.paidInFullMonthly ? "pays-in-full" : debt?.carriesBalanceByUser ? "carries-balance" : "",
     linkedPropertyId: a.propertyAccountId ?? "",
     address: typeof meta.address === "string" ? meta.address : "",
     placeId: typeof meta.placeId === "string" ? meta.placeId : "",
@@ -137,6 +153,10 @@ export function savePlan(a: ItemAccount, isManual: boolean, form: EditForm, init
       invertBalance: form.invertBalance,
       ...(form.name.trim() && form.name.trim() !== a.name ? { name: form.name.trim() } : {}),
       ...(liability && form.linkedPropertyId !== initial.linkedPropertyId ? { propertyAccountId: form.linkedPropertyId || null } : {}),
+      // Both halves of the carry answer go up together, and only when it changed: the server keeps them exclusive.
+      ...(a.type === "credit" && form.carryAnswer !== "" && form.carryAnswer !== initial.carryAnswer
+        ? { paidInFullMonthly: form.carryAnswer === "pays-in-full", carriesBalance: form.carryAnswer === "carries-balance" }
+        : {}),
     },
     crossesBucket: liability !== isDebtType(chosen.type),
     reEstimates: property && form.valueSource === "market" && !!form.address.trim() && form.address.trim() !== initial.address.trim(),

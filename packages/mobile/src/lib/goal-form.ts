@@ -5,6 +5,7 @@ import {
   type GoalDetails,
   type TypedGoalCategory,
 } from "@lasagna/core/goal-target";
+import { startsPlain, type GoalPrefill } from "@web/lib/goal-prefill";
 import { formatMoney, formatStoredMonth } from "./format";
 
 // The goal forms' logic, ported from packages/web/src/pages/goal-details.tsx
@@ -92,6 +93,25 @@ export function emptyDraft(kind: TypedGoalCategory, ctx: GoalFormContext): Detai
     default:
       return { ...BLANK, dateMode };
   }
+}
+
+/**
+ * A new goal's fields as the form opens: what a link named (a scenario's "Add
+ * goal" row, read with the web's goalPrefill), else the kind's own name and
+ * nothing more. A described kind with a linked target or date opens on a plain
+ * target, as the web form does (startsPlain).
+ */
+export function newGoalSeed(
+  preset: { name: string } | undefined,
+  prefill: GoalPrefill,
+): { name: string; monthly: string; target: string; deadline: string; plainKinds: string[] } {
+  return {
+    name: prefill.name ?? preset?.name ?? "",
+    monthly: prefill.monthly ?? "",
+    target: prefill.target ?? "",
+    deadline: prefill.deadline ?? "",
+    plainKinds: startsPlain(prefill) ? [prefill.kind!] : [],
+  };
 }
 
 /** The form strings for a saved goal's details. */

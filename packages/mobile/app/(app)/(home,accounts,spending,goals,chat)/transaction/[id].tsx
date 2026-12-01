@@ -15,6 +15,7 @@ import { Divider, FieldRow, formStyles, Group, NavRow, SectionHeader, SheetBar, 
 import { CategoryMedallion } from "@/components/CategoryMedallion";
 import { useDiscardGuard } from "@/ui/sheet";
 import { CategoryPickerPage } from "@/components/transactions/CategoryList";
+import { RowSuggestionPanel } from "@/components/suggestions/SuggestionPanel";
 import { EmptyState } from "@/ui/State";
 
 /**
@@ -127,6 +128,7 @@ function Detail({ tx }: { tx: NonNullable<ReturnType<typeof heldTransaction>> })
           meta={[formatStoredDate(tx.date, { weekday: "long", month: "long", day: "numeric", year: "numeric" }), tx.accountName ?? ""]}
           badge={tx.pending === 1 ? "Pending" : undefined}
         />
+        <RowSuggestionPanel row={tx} onApproved={dirty ? undefined : leave} />
 
         <View style={formStyles.section}>
           <SectionHeader>Details</SectionHeader>

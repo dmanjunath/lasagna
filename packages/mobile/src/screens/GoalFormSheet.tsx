@@ -17,6 +17,7 @@ import {
   draftFromDetails,
   emptyDraft,
   isTypedGoalCategory,
+  newGoalSeed,
   plainFieldErrors,
   resolveDraft,
   type DetailDraft,
@@ -24,6 +25,7 @@ import {
   type TypedGoalCategory,
 } from "@/lib/goal-form";
 import { markGoalDeleted } from "@/lib/goal-sheets";
+import type { GoalPrefill } from "@web/lib/goal-prefill";
 import { fundableAccounts, GOAL_PRESETS, preferredAccountType, presetFor, type Goal, type GoalPreset } from "@/lib/goals";
 import { openPath } from "@/lib/navigation";
 import { markWebStale } from "@/lib/web-stale";
@@ -44,9 +46,9 @@ type Focus = "monthly" | "accounts" | "date";
  * or on the fields for `kind` (a Suggested row). A typed kind describes the
  * thing and the target is worked out live, as the API will store it.
  */
-export default function GoalFormSheet({ id, kind, focus }: { id?: string; kind?: string; focus?: Focus }) {
+export default function GoalFormSheet({ id, kind, focus, prefill }: { id?: string; kind?: string; focus?: Focus; prefill?: GoalPrefill }) {
   const goals = useGoals();
-  if (!id) return <Editor initialKind={presetFor(kind) ? kind! : null} />;
+  if (!id) return <Editor initialKind={presetFor(kind) ? kind! : null} prefill={prefill} />;
   if (goals.isPending) {
     return (
       <View style={styles.center}>
@@ -80,7 +82,7 @@ function useGoalFormContext(): GoalFormContext {
   return q.data ?? EMPTY_CONTEXT;
 }
 
-function Editor({ goal, initialKind, focus }: { goal?: Goal; initialKind?: string | null; focus?: Focus }) {
+function Editor({ goal, initialKind, focus, prefill = {} }: { goal?: Goal; initialKind?: string | null; focus?: Focus; prefill?: GoalPrefill }) {
   const t = useTheme();
   const qc = useQueryClient();
   const editing = !!goal;
@@ -95,13 +97,15 @@ function Editor({ goal, initialKind, focus }: { goal?: Goal; initialKind?: strin
   const openedOnForm = editing || !!startPreset;
 
   // The form, as the web keeps it: plain fields, one draft per typed kind, and the plain-target opt-outs.
+  // A New goal link may name the goal, its monthly plan, target and date (a scenario's "Add goal" row).
+  const [seed] = useState(() => newGoalSeed(startPreset, prefill));
   const [initial] = useState(() => ({
-    name: goal?.name ?? startPreset?.name ?? "",
+    name: goal?.name ?? seed.name,
     category: goal?.category ?? startPreset?.category ?? "savings",
     icon: goal?.icon ?? startPreset?.icon ?? "target",
-    target: goal ? String(parseFloat(goal.targetAmount)) : "",
-    deadline: goal?.deadline ? goal.deadline.slice(0, 10) : "",
-    monthly: goal?.monthlyContribution ? String(parseFloat(goal.monthlyContribution)) : "",
+    target: goal ? String(parseFloat(goal.targetAmount)) : seed.target,
+    deadline: goal?.deadline ? goal.deadline.slice(0, 10) : goal ? "" : seed.deadline,
+    monthly: goal ? (goal.monthlyContribution ? String(parseFloat(goal.monthlyContribution)) : "") : seed.monthly,
     current: goal ? String(parseFloat(goal.currentAmount)) : "",
     accountIds: goal?.accountIds ?? [],
   }));
@@ -116,7 +120,7 @@ function Editor({ goal, initialKind, focus }: { goal?: Goal; initialKind?: strin
   const [pinned] = useState(() => new Set(initial.accountIds));
   const [drafts, setDrafts] = useState<Partial<Record<TypedGoalCategory, DetailDraft>>>({});
   // New: kinds given a plain target instead. Edit: whether the goal describes itself (a goal saved before that opts in).
-  const [plainKinds, setPlainKinds] = useState<string[]>([]);
+  const [plainKinds, setPlainKinds] = useState<string[]>(goal ? [] : seed.plainKinds);
   const [useDetails, setUseDetails] = useState(goal ? goal.details !== null : true);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -178,8 +182,8 @@ function Editor({ goal, initialKind, focus }: { goal?: Goal; initialKind?: strin
         JSON.stringify({ ...initial, icon: undefined, accountIds: [...initial.accountIds].sort() }) ||
       Object.keys(drafts).length > 0 ||
       useDetails !== (goal.details !== null)
-    : !!(target || deadline || monthly || accountIds.length || Object.keys(drafts).length || plainKinds.length) ||
-      (!!name.trim() && !GOAL_PRESETS.some((q) => q.name === name.trim()));
+    : !!(target || deadline || monthly !== initial.monthly || accountIds.length || Object.keys(drafts).length || plainKinds.length) ||
+      (!!name.trim() && name.trim() !== initial.name && !GOAL_PRESETS.some((q) => q.name === name.trim()));
   const leave = useDiscardGuard(dirty && !saving && !deleting);
 
   // A link that opens the sheet on a part of it: the plan field takes the keyboard, accounts scroll into view.

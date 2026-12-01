@@ -39,7 +39,9 @@ const NAV_SECTIONS: Array<{ section: string; items: NavItem[] }> = [
     items: [
       { label: "Transactions", icon: "arrow.left.arrow.right", path: "/transactions" },
       { label: "Actions", icon: "bolt", path: "/insights" },
+      { label: "Suggestions", icon: "sparkles", path: "/suggestions" },
       { label: "Financial journey", icon: "square.3.layers.3d", path: "/financial-level" },
+      { label: "Financial scenarios", icon: "list.bullet.clipboard", path: "/scenarios" },
     ],
   },
   {
