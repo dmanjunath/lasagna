@@ -123,3 +123,17 @@ describe("GET /household-profiles", () => {
     expect(body.members[0].isYou).toBe(true);
   });
 });
+
+describe("PATCH /financial-profile and the workplace plan contribution", () => {
+  it("refuses a contribution outside 0 to 100% of pay before writing anything", async () => {
+    const app = appWithSession(you);
+    for (const workplaceContributionPercent of [120, -1, "6"]) {
+      const res = await app.request("/api/settings/financial-profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workplaceContributionPercent }),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+});

@@ -42,13 +42,13 @@ describe("UUID_RE", () => {
 });
 
 describe("DEFAULT_TAXONOMY shape guard", () => {
-  it("seeds exactly 14 groups", () => {
-    expect(DEFAULT_TAXONOMY).toHaveLength(14);
+  it("seeds exactly 15 groups", () => {
+    expect(DEFAULT_TAXONOMY).toHaveLength(15);
   });
-  it("seeds 32 unique category systemKeys", () => {
+  it("seeds 33 unique category systemKeys", () => {
     const keys = DEFAULT_TAXONOMY.flatMap((g) => g.categories.map((c) => c.systemKey));
-    expect(keys).toHaveLength(32);
-    expect(new Set(keys).size).toBe(32);
+    expect(keys).toHaveLength(33);
+    expect(new Set(keys).size).toBe(33);
   });
   it("covers every historical transaction_category enum value", () => {
     // The pg enum is gone (phase 4), but rows migrated from it live on under

@@ -2,6 +2,8 @@ import { getTickerCategoryWithFallback, ASSET_CLASS_COLORS, type AssetClass, typ
 import { MARKET_MODEL, ASSET_CLASSES, type AssetAllocation } from "./market-assumptions.js";
 
 export interface HoldingInput {
+  /** The holdings row, absent for the cash and assumed-split stand-ins. */
+  id?: string;
   ticker: string;
   value: number;
   shares: number;
@@ -13,9 +15,14 @@ export interface HoldingInput {
   // isn't in the hardcoded map. Lets a looked-up security land in a real asset
   // class instead of "Other".
   classified?: CachedClassification;
+  /** The class the household set (holdings.asset_class): wins over every other. */
+  assetClassSet?: AssetClass;
 }
 
 export interface Holding {
+  id?: string;
+  /** The class the household set on this position, when they set one. */
+  assetClassSet?: AssetClass;
   ticker: string;
   name: string;
   shares: number;
@@ -55,7 +62,8 @@ export function aggregatePortfolio(holdings: HoldingInput[]): PortfolioCompositi
   const assetClassMap = new Map<string, Map<string, Holding[]>>();
 
   for (const holding of holdings) {
-    const tickerCat = getTickerCategoryWithFallback(holding.ticker, holding.securityType, holding.classified);
+    const own = getTickerCategoryWithFallback(holding.ticker, holding.securityType, holding.classified);
+    const tickerCat = holding.assetClassSet ? { ...own, assetClass: holding.assetClassSet } : own;
 
     if (!assetClassMap.has(tickerCat.assetClass)) {
       assetClassMap.set(tickerCat.assetClass, new Map());
@@ -67,6 +75,8 @@ export function aggregatePortfolio(holdings: HoldingInput[]): PortfolioCompositi
     }
 
     categoryMap.get(tickerCat.category)!.push({
+      ...(holding.id ? { id: holding.id } : {}),
+      ...(holding.assetClassSet ? { assetClassSet: holding.assetClassSet } : {}),
       ticker: holding.ticker,
       name: holding.name,
       shares: holding.shares,

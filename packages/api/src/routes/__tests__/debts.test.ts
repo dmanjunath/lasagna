@@ -54,4 +54,16 @@ describe("debtsMonthlyInterest — a card paid in full accrues none", () => {
   it("charges nothing when there is no rate on file", () => {
     expect(debtsMonthlyInterest([debt({ id: "unrated", balance: 3000, apr: null })])).toBe(0);
   });
+
+  it("charges nothing on a card the check could not call, even with a rate on file", () => {
+    expect(
+      debtsMonthlyInterest([debt({ id: "unsure", balance: 3000, apr: 24, carryStatus: "not-sure" })]),
+    ).toBe(0);
+  });
+
+  it("charges nothing on a card the check found paid in full", () => {
+    expect(
+      debtsMonthlyInterest([debt({ id: "checked", balance: 3000, apr: 24, carryStatus: "pays-in-full" })]),
+    ).toBe(0);
+  });
 });

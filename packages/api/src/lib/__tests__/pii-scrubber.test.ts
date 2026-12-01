@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { scrub, descrub, descrubObject, type AliasMap } from "../pii-scrubber.js";
+import { scrub, descrub, descrubObject, withoutMasks, scrubPersonWords, type AliasMap } from "../pii-scrubber.js";
 
 // Helper to build an AliasMap without DB
 function makeMap(
@@ -560,5 +560,47 @@ describe("harvesting identity from account names", () => {
     ]);
     expect(harvestStreetSegments("Maplewood Ct. Mortgage Loan")).toEqual(["Maplewood Ct"]);
     expect(harvestStreetSegments("Roth IRA Brokerage Account")).toEqual([]);
+  });
+});
+
+// ── withoutMasks ─────────────────────────────────────────────────────────────
+
+describe("withoutMasks", () => {
+  it("drops the account mask strips so a year or an amount in free text survives, and keeps every name", () => {
+    const map = makeMap([
+      ["Synthetic Person", "Person A"],
+      ["Synthetic Checking", "Account 1"],
+      ["2028", ""], // a mask that happens to read as a year
+      ["someone@example.test", ""],
+    ]);
+    const names = withoutMasks(map);
+    expect(scrub("Synthetic Person buys a house in 2028", names)).toBe("Person A buys a house in 2028");
+    expect(scrub("mail someone@example.test", names)).not.toContain("someone@example.test");
+    expect(names.reverse).toBe(map.reverse);
+    expect(map.forward.has("2028")).toBe(true);
+  });
+});
+
+// ── scrubPersonWords: a person's own words, masks kept masked ────────────────
+
+describe("scrubPersonWords", () => {
+  const map = makeMap([
+    ["Synthetic Person", "Person A"],
+    ["2028", ""], // an account's last 4 that reads like a year
+    ["4500", ""], // one that reads like an amount
+    ["7731", ""], // one that reads like nothing else
+  ]);
+
+  it("keeps a year in a date and an amount, and masks the same digits as an account number", () => {
+    expect(scrubPersonWords("Synthetic Person buys a house in 2028", map)).toBe("Person A buys a house in 2028");
+    expect(scrubPersonWords("We move by March 2028 or 2028-06", map)).toBe("We move by March 2028 or 2028-06");
+    expect(scrubPersonWords("Save $4500 for it, or 4500 dollars", map)).toBe("Save $4500 for it, or 4500 dollars");
+    expect(scrubPersonWords("Close the card ending 2028", map)).not.toContain("2028");
+    expect(scrubPersonWords("Pay off account 7731 first", map)).not.toContain("7731");
+    expect(scrubPersonWords("The card 4500 is the one", map)).not.toContain("4500");
+  });
+
+  it("walks an object, and leaves non-strings as they are", () => {
+    expect(scrubPersonWords({ a: "Synthetic Person in 2028", b: 2028, c: ["card 7731"] }, map)).toEqual({ a: "Person A in 2028", b: 2028, c: ["card "] });
   });
 });

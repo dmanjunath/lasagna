@@ -6,11 +6,11 @@ import { chatThreads, messages, eq, and } from "@lasagna/core";
 import { getModel, getModelSlug, createAgentTools, systemPrompt, MODEL_LEVELS, CHAT_MODEL_CATALOG, isAllowedModel, type ModelLevel, type Provider } from "../agent/index.js";
 import { env } from "../lib/env.js";
 import { type AuthEnv } from "../middleware/auth.js";
-import { buildAliasMap, scrub, PII_DEBUG } from "../lib/pii-scrubber.js";
+import { buildAliasMap, PII_DEBUG } from "../lib/pii-scrubber.js";
 import { resolveTenantPlan } from "../lib/billing.js";
 import { resolveModelLevel } from "../lib/model-gate.js";
 import { FREE_MODEL_LEVEL } from "@lasagna/core";
-import { resolvePlanGrounding } from "../services/plan-grounding.js";
+import { chatContextPrefix, chatToolResultText } from "../lib/chat-context.js";
 import { cleanGeneratedTitle, fallbackTitle } from "../lib/chat-title.js";
 
 export const chatRouter = new Hono<AuthEnv>();
@@ -87,25 +87,11 @@ chatRouter.post("/", async (c) => {
   }));
   conversationMessages.push({ role: "user", content: body.message });
 
-  // When the thread is scoped to a Financial Plan, prepend the SAME compact
-  // sections the get_financial_plan tool returns as non-persisted context, so
-  // the plan's real numbers are in-context even if the model skips the tool.
-  // Grounds "am I on track?" to the plan's stored Retirement Readiness verdict.
-  let planContext = "";
-  if (thread.financialPlanId) {
-    const grounding = await resolvePlanGrounding(tenantId, userId, thread.financialPlanId);
-    if (grounding) {
-      planContext =
-        `This conversation is about the user's Financial Plan "${grounding.title}" (planId ${grounding.planId}). ` +
-        `Here are its already-computed sections — use ONLY these numbers for any question about this plan; do not recompute or invent figures:\n` +
-        `${JSON.stringify(grounding)}\n\n`;
-    }
-  }
-
   // Prepend page context (plan grounding + any caller-supplied context) to the
   // current (last) user message so the AI has it, without persisting the raw
   // context blob in the DB.
-  const contextPrefix = planContext + (body.context ?? "");
+  const aliasMap = await buildAliasMap(tenantId);
+  const contextPrefix = await chatContextPrefix(tenantId, userId, thread.financialPlanId, body.context, aliasMap);
   if (contextPrefix) {
     const lastIdx = conversationMessages.length - 1;
     conversationMessages[lastIdx] = {
@@ -118,7 +104,6 @@ chatRouter.post("/", async (c) => {
     isDemo,
     financialPlanId: thread.financialPlanId ?? undefined,
   });
-  const aliasMap = await buildAliasMap(tenantId);
   const threadId = body.threadId;
 
   // Resolve the agent-loop model once — the response echoes this back so the
@@ -203,8 +188,7 @@ chatRouter.post("/", async (c) => {
         try {
           const toolInput = (toolCall as any).input ?? (toolCall as any).args ?? {};
           const result = await (t as any).execute(toolInput);
-          const scrubbedResult = scrub(result, aliasMap, "chat");
-          const jsonValue = JSON.stringify(scrubbedResult);
+          const jsonValue = chatToolResultText(result, aliasMap);
           toolResultParts.push({
             type: "tool-result" as const,
             toolCallId: toolCall.toolCallId,

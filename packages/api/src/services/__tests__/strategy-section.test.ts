@@ -25,7 +25,7 @@ vi.mock("../../lib/pii-scrubber.js", () => ({
   descrubObject: (x: unknown) => x,
 }));
 
-import { buildStrategySection, nextVerifyLevel, type FrontierBudget } from "../strategy-section.js";
+import { buildStrategySection, nextVerifyLevel, writingViolations, type FrontierBudget } from "../strategy-section.js";
 import { buildScheduleGrounding } from "../plan-grounding.js";
 import type { CompactPlanGrounding } from "../plan-grounding.js";
 import type { ScheduleSection, ScheduleRow, ScheduleFlags } from "../retirement-schedule.js";
@@ -157,7 +157,7 @@ describe("buildStrategySection", () => {
           { title: "Empty detail", detail: "" },
         ],
         strategies: [
-          { title: "  Good strategy  ", detail: "  Solid detail.  ", quantifiedImpact: "  +$7,000 per year  " },
+          { title: "  Good strategy  ", detail: "  Solid detail.  ", quantifiedImpact: "  About $7,000 more per year.  " },
           { title: "  No impact strategy  ", detail: "No quantified impact." },
         ],
         explore: [
@@ -183,7 +183,7 @@ describe("buildStrategySection", () => {
     // Strategies: both survive (trimmed); quantifiedImpact trimmed on first, absent on second.
     expect(result!.strategies).toHaveLength(2);
     expect(result!.strategies[0].title).toBe("Good strategy");
-    expect(result!.strategies[0].quantifiedImpact).toBe("+$7,000 per year");
+    expect(result!.strategies[0].quantifiedImpact).toBe("About $7,000 more per year.");
     expect(result!.strategies[1].title).toBe("No impact strategy");
     expect(result!.strategies[1].quantifiedImpact).toBeUndefined();
 
@@ -209,17 +209,24 @@ describe("buildStrategySection", () => {
     expect(result).toBeNull();
   });
 
-  it("rules out a step the reader's plan left out, exactly as chat does", async () => {
+  it("describes the reader's journey as the fixed stages it now is", async () => {
     generateObject.mockResolvedValueOnce({ object: fullObject, usage: okUsage });
     await buildStrategySection("tenant-1", "user-1", grounding);
 
-    // Both lists sit off the path, and the report used to rule out only the one
-    // the person set aside. A step their own plan decided against could then be
-    // recommended back to them in the same document that shows the plan.
+    // person.financialPath is { stages, currentStageKey, rateSource }. The two
+    // off-path lists it used to carry are gone, so the prompt must not tell the
+    // model to read them.
     const system = generateObject.mock.calls[0][0].system as string;
-    expect(system).toContain("notApplicable");
-    expect(system).toContain("leftOut");
-    expect(system).toContain("never propose one as a move");
+    expect(system).toContain("currentStageKey");
+    expect(system).toContain("Never put those stages in a different sequence");
+    expect(system).not.toContain("notApplicable");
+    expect(system).not.toContain("leftOut");
+  });
+
+  it("tells the model how long the money lasts is the odds' own median age", async () => {
+    generateObject.mockResolvedValueOnce({ object: fullObject, usage: okUsage });
+    await buildStrategySection("tenant-1", "user-1", grounding);
+    expect(generateObject.mock.calls[0][0].system as string).toContain("retirement.medianLastsToAge");
   });
 
   it("returns null on first failure then succeeds on second attempt", async () => {
@@ -432,6 +439,86 @@ describe("grounded-figure gate", () => {
   });
 });
 
+describe("prose quality gate", () => {
+  beforeEach(() => resetModel());
+
+  const keep = { title: "Drawdown order", detail: "Spend the $400,000 taxable first." };
+  const base = {
+    situationHeadline: "You retire at 55 with $1.2M invested.",
+    watchouts: [{ title: "Sequence risk", detail: "Your first years draw on $400,000 of taxable money." }],
+    explore: [{ title: "Bond ladder", detail: "Cover early years without selling stocks." }],
+  };
+
+  /** Draft and corrective pass both carry `bad`; returns the section and the corrective prompt. */
+  const run = async (bad: { title: string; detail: string; quantifiedImpact?: string }, g: CompactPlanGrounding = grounding) => {
+    const draft = { ...base, strategies: [keep, bad] };
+    generateObject.mockResolvedValueOnce({ object: draft, usage: okUsage });
+    generateObject.mockResolvedValueOnce({ object: draft, usage: okUsage });
+    const res = await buildStrategySection("t1", "u1", g);
+    const retry = generateObject.mock.calls[1]?.[0] as { prompt: string } | undefined;
+    return { titles: res!.strategies.map((x) => x.title), retry: retry?.prompt ?? "" };
+  };
+
+  it("drops a detail or impact that is not a whole sentence ending in a period", async () => {
+    const { titles, retry } = await run({ title: "Capture the match", detail: "Contribute enough to get the full match.", quantifiedImpact: "Match is on $85,000 of annual income" });
+    expect(titles).toEqual(["Drawdown order"]);
+    expect(retry).toMatch(/whole sentence/);
+  });
+
+  it("drops dollar figures with cents", async () => {
+    const { titles, retry } = await run({ title: "Trim fees", detail: "Fees cost $400,000.50 over the plan." });
+    expect(titles).toEqual(["Drawdown order"]);
+    expect(retry).toMatch(/whole dollars/);
+  });
+
+  it("drops unrounded percentages", async () => {
+    const { titles, retry } = await run({ title: "Rebalance", detail: "Stocks are 36.48% of your portfolio." });
+    expect(titles).toEqual(["Drawdown order"]);
+    expect(retry).toMatch(/round the percent/);
+  });
+
+  it("keeps a one-decimal rate", async () => {
+    const { titles } = await run({ title: "Growth", detail: "The plan assumes 5.5% a year." });
+    expect(titles).toEqual(["Drawdown order", "Growth"]);
+  });
+
+  it("drops a near-duplicate of an earlier item and keeps the first", async () => {
+    const { titles, retry } = await run({ title: "Drawdown order first", detail: "Spend the $400,000 taxable first, before anything else." });
+    expect(titles).toEqual(["Drawdown order"]);
+    expect(retry).toMatch(/repeats/);
+  });
+
+  it("drops advice to start what the monthly plan already funds", async () => {
+    const g = { ...grounding, monthlyPlan: [{ account: "Roth IRA", amountMonthly: 500 }] };
+    const { titles, retry } = await run({ title: "Start Roth contributions", detail: "Start contributing to a Roth IRA each year." }, g);
+    expect(titles).toEqual(["Drawdown order"]);
+    expect(retry).toMatch(/already funds/);
+  });
+
+  it("keeps Roth conversions when the monthly plan funds a Roth", async () => {
+    const g = { ...grounding, monthlyPlan: [{ account: "Roth IRA", amountMonthly: 500 }] };
+    const { titles } = await run({ title: "Roth conversions", detail: "Start Roth conversions from the 401(k) after you retire." }, g);
+    expect(titles).toEqual(["Drawdown order", "Roth conversions"]);
+  });
+
+  it("drops an age range that stops short of the event it runs up to", async () => {
+    const { titles, retry } = await run({ title: "Low-income years", detail: "Convert from age 55 to 56, before Social Security at 67." });
+    expect(titles).toEqual(["Drawdown order"]);
+    expect(retry).toMatch(/age range/);
+  });
+
+  it("drops a Social Security start age the schedule does not use", async () => {
+    const { titles, retry } = await run({ title: "Bridge", detail: "Draw taxable from age 55 to 69, before Social Security at 70." });
+    expect(titles).toEqual(["Drawdown order"]);
+    expect(retry).toMatch(/Social Security starts at 67/);
+  });
+
+  it("keeps a range that runs up to the event", async () => {
+    const { titles } = await run({ title: "Bridge", detail: "Draw taxable from age 55 to 66, before Social Security at 67." });
+    expect(titles).toEqual(["Drawdown order", "Bridge"]);
+  });
+});
+
 describe("figure-allowance classes", () => {
   beforeEach(() => resetModel());
 
@@ -591,5 +678,13 @@ describe("frontier escalation ceiling", () => {
       await buildStrategySection("t1", "u1", grounding);
     }
     expect(tierCalls("frontier")).toHaveLength(2);
+  });
+});
+
+describe("writingViolations: plain words (owner, 2026-11-29)", () => {
+  it("flags stage, a numbered step and purpose keys", () => {
+    expect(writingViolations("Finish the emergency fund stage first.").join(" ")).toMatch(/"stage"/);
+    expect(writingViolations("Fund invest-rate in a Roth.").join(" ")).toMatch(/"invest-rate"/);
+    expect(writingViolations("Pay off your 25% card first, since its interest costs the most.")).toEqual([]);
   });
 });

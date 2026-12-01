@@ -2,8 +2,8 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { type AuthEnv } from "../middleware/auth.js";
 import { buildPathContext, type PathContext } from "../lib/path-context.js";
-import { buildPathCandidates, type PathCandidate } from "../lib/path-candidates.js";
-import { stepIsMeasured, type SizedStep } from "../lib/path-sizing.js";
+import { buildPathCandidates, type PathCandidate, type PathStepKind } from "../lib/path-candidates.js";
+import { stepIsMeasured, type SizedStep, type StepStatus } from "../lib/path-sizing.js";
 import {
   generatePath,
   invalidatePath,
@@ -12,67 +12,27 @@ import {
   readActivePath,
   storedPath,
   type PathGenerationReason,
-  type PathOrderSource,
   type PathStepMark,
   type StoredPath,
 } from "../lib/path-generator.js";
 import { buildPathReadiness, type PathReadiness } from "../services/retirement-readiness.js";
-import { readJourney, markJourneyStep } from "../lib/journey-v2-store.js";
-import { isFeatureEnabled } from "../lib/feature-flags.js";
+import {
+  canMarkDone,
+  isStageKey,
+  matchDetailsMissing,
+  unlockedGoals,
+  type JourneyStage,
+  type JourneyView,
+  type StageKey,
+  type StageStatus,
+} from "../lib/journey-stages.js";
+import { readFixedJourney, setStageMark } from "../lib/journey-state.js";
+import { readSystemStored } from "../lib/financial-plan-store.js";
+import { currentPhaseIndex, readPlanDocument, stageStarts } from "../lib/plan-document.js";
+import { isProtectionItem } from "../lib/protection.js";
+import { protectionFor, setProtectionDone } from "../lib/protection-state.js";
 
 export const financialPathRoutes = new Hono<AuthEnv>();
-
-/** The wire shape of one step. Debt steps carry the single account they act on. */
-export function serializeStep(step: SizedStep, index: number, reason = '') {
-  return {
-    id: step.key,
-    order: index + 1,
-    kind: step.kind,
-    title: step.title,
-    subtitle: step.subtitle,
-    description: step.description,
-    why: step.why,
-    // Why the step sits at this point of the path rather than another, as the
-    // model that ordered it put it. Empty whenever the order was deterministic.
-    reason,
-    icon: step.icon,
-    status: step.status,
-    progress: step.progress,
-    current: step.current,
-    target: step.target,
-    monthlyFunding: step.monthlyFunding,
-    projectedDate: step.projectedDate,
-    action: step.action,
-    // A rate step never holds the "you are here" pointer, so the page cannot
-    // key its instruction off that pointer alone or the step would never state
-    // one. It says which steps those are rather than the page re-deriving it.
-    // `sizePath` decides it, because a household with nothing connected has no
-    // rate to be standing against.
-    rateShaped: step.rateShaped,
-    fact: step.fact,
-    notes: step.notes,
-    note: step.note,
-    // One entry, always: a debt step acts on exactly one account.
-    accounts: step.debt
-      ? [{
-          id: step.debt.accountId,
-          name: step.debt.name,
-          mask: step.debt.mask,
-          balance: step.debt.balance,
-          apr: step.debt.apr,
-        }]
-      : undefined,
-    goal: step.goal
-      ? {
-          id: step.goal.goalId,
-          name: step.goal.name,
-          targetAmount: step.goal.targetAmount,
-          currentAmount: step.goal.currentAmount,
-          deadline: step.goal.deadline ? step.goal.deadline.toISOString() : null,
-        }
-      : undefined,
-  };
-}
 
 export function pathSummary(
   ctx: PathContext,
@@ -81,7 +41,7 @@ export function pathSummary(
 ) {
   return {
     monthlyIncome: Math.round(ctx.monthlyIncome),
-    // The STABLE three-month figure, not the last 30 days, because the surplus
+    // The STABLE typical-month figure, not the last 30 days, because the surplus
     // beside it is income minus that same figure. Off the 30-day window the
     // three of them did not add up: one household shipped income $19,583,
     // expenses $26,592 and a surplus of positive $5,470, and the page then
@@ -252,304 +212,164 @@ export async function readFinancialPath(
 }
 
 /**
- * One step of the path for a reader that renders no pixels: chat, and the report.
- *
- * It carries no candidate key. Neither reader can mark a step, reorder one, or
- * address one by key, so a key here buys nothing and costs something: a model
- * handed `debt:<uuid>` will print it back as a citation, and did.
+ * The journey as a reader that renders no pixels sees it: chat, and the plan
+ * report. The same stages, figures and statuses the page shows, nothing else.
  */
-export interface PathStepView {
-  /** 1 based, in the order the path is walked. */
-  step: number;
-  title: string;
-  /** Why this step is on THIS person's path. */
-  why: string;
-  /** Where it sits relative to the rest, as the order that was stored put it. */
-  reason: string;
-  status: SizedStep['status'];
-  /**
-   * Whether this step's target is a monthly RATE rather than a pot to fill.
-   *
-   * The page keys its whole rendering of a step off this, and a reader that
-   * must say the same thing the page says cannot tell a rate from a pot
-   * without it: "$1,200 of the $4,180 target" reads as a balance one third
-   * saved when it is a monthly contribution one third of the way to a rate.
-   */
-  rateShaped: boolean;
-  /** Every figure below is `sizePath`'s, recomputed here exactly as the page recomputes it. */
-  current: number | null;
-  target: number | null;
-  monthlyFunding: number;
-  projectedDate: string | null;
-  action: string;
-  fact: string;
-}
-
-/** This person's path as it STANDS, for a reader outside the path pages. */
-export interface PathView {
-  steps: PathStepView[];
-  /** Steps this person took off their path. Off it, so they carry no number. */
-  notApplicable: { title: string }[];
-  /**
-   * Steps that apply to this household but that their plan does not include,
-   * each with the reason it gives. Also off the path, and also numberless. They
-   * are here so a reader outside the page can say why a step is not in the plan
-   * rather than behaving as though it never existed.
-   */
-  leftOut: { title: string; reason: string }[];
-  /** The number of the step they are on. Null when they have no steps. */
-  currentStep: number | null;
-  /**
-   * True when this order is already due to be rebuilt: the household moved, and
-   * the Personalized Financial Journey page has not chosen the new order yet. The steps are
-   * all here and their figures are current, but their POSITIONS are not settled,
-   * so nothing may state one as final while this is true.
-   */
-  rebuildPending: boolean;
-  /**
-   * Who chose this sequence. Nothing weighed this household at all on a
-   * deterministic path, so a reader outside the page must not describe the
-   * order as one that was reasoned about for them.
-   */
-  orderSource: PathOrderSource;
-  updatedAt: string;
-}
+export type PathView = Pick<JourneyView, 'stages' | 'currentStageKey' | 'rateSource'>;
 
 /**
- * The path exactly as `/financial-level` shows it, for a reader that must not
- * change it: the chat agent, and the plan report's grounding.
- *
- * The difference from `readFinancialPath` is the whole point. That one
- * GENERATES: no stored path, or a stored path the household has outgrown, and
- * it calls a model to choose an order and writes the result. Correct for the
- * page, where a person asked for their path and can see it change. Wrong
- * everywhere else, because a chat turn would then silently pay for a
- * regeneration and reshuffle the plan behind the page the question came from.
- *
- * So this reads the stored rows FIRST and answers null when there are none,
- * which is `readPathSteps`' bargain: nothing is built for somebody who has no
- * path, and no read of one can ever write. Past that gate the household and its
- * candidates are built and `storedPath` sizes them, because a step without its
- * figures is not the step the page shows, and the point of this is that the two
- * of them say the same thing. Nothing on that route can generate.
- *
- * KNOWN LIMIT, and the price of not writing: between a household changing and
- * the next read of the path page, this answers with the order that is stored
- * rather than the order that page is about to choose. `storedPath` still shows
- * every step that applies, so nothing is hidden, but a step nobody has placed
- * yet sits at the end. The page closes it on its next read, which is the one
- * place a person can watch their path move.
- *
- * So the limit is DECLARED rather than papered over. `rebuildPending` is the
- * same test the page regenerates on, and a reader that cannot rebuild can at
- * least decline to call a position final. Without it the only honest answer
- * available reads as a confident one: chat placed a just-added goal at step 8
- * and the next read of the page placed it at step 4.
+ * The fixed journey, for chat and the plan report. Never a model call: the
+ * journey has none. Always an answer, since every household has the 8 stages.
  */
-/**
- * The v2 journey in the shape every non-rendering reader already speaks.
- *
- * `generate: false` because this is the reader that must not spend: chat asking
- * what comes next is not a reason to buy a household a new plan, and a question
- * must never reshuffle the sequence the page is showing.
- */
-async function readStoredJourney(tenantId: string, userId: string): Promise<PathView | null> {
-  const view = await readJourney(tenantId, userId, { generate: false });
-  if (!view.steps.length) return null;
+export async function readStoredPath(tenantId: string, userId: string): Promise<PathView> {
+  const { view } = await readFixedJourney(tenantId, userId);
+  return { stages: view.stages, currentStageKey: view.currentStageKey, rateSource: view.rateSource };
+}
 
-  const current = currentStepKey(view.steps);
+// ── The old wire shape, mapped from the stages ───────────────────────────────
+//
+// Old web bundles and iOS JS read `steps`, `offPath`, `currentStepId`,
+// `summary`, `orderSource` and `updatedAt`. They keep working until they are
+// gone, and read the new fields beside them once updated.
+
+const LEGACY_KIND: Record<StageKey, PathStepKind> = {
+  'starter-fund': 'buffer',
+  'employer-match': 'match',
+  'high-interest-debt': 'debt-free',
+  'emergency-fund': 'emergency-fund',
+  'invest-rate': 'savings-rate',
+  'invest-multiple': 'independence',
+  'low-interest-debt': 'debt-free',
+  'financial-independence': 'independence',
+};
+const LEGACY_ICON: Record<StageKey, string> = {
+  'starter-fund': 'shield',
+  'employer-match': 'gift',
+  'high-interest-debt': 'flame',
+  'emergency-fund': 'piggy-bank',
+  'invest-rate': 'percent',
+  'invest-multiple': 'line-chart',
+  'low-interest-debt': 'flame',
+  'financial-independence': 'rocket',
+};
+const LEGACY_STATUS: Record<StageStatus, StepStatus> = {
+  done: 'complete',
+  current: 'in_progress',
+  ongoing: 'in_progress',
+  upcoming: 'not_started',
+};
+
+function legacyStep(stage: JourneyStage) {
+  // Old clients print target and current as dollars, so a percent stage sends none.
+  const dollars = stage.unit === 'usd';
   return {
-    steps: view.steps.map((step, index) => ({
-      step: index + 1,
-      title: step.title,
-      why: step.why,
-      // v1 spends a sentence on where a step sits relative to the others. This
-      // engine spends it on `why` instead, so there is no second line to give.
-      reason: '',
-      status: step.status,
-      rateShaped: step.rateShaped,
-      current: step.current,
-      target: step.target,
-      monthlyFunding: step.monthlyFunding,
-      projectedDate: step.projectedDate,
-      action: step.action,
-      fact: step.fact,
-    })),
-    notApplicable: view.notApplicable.map((c) => ({ title: c.title })),
-    leftOut: view.leftOut.map((o) => ({ title: o.candidate.title, reason: o.reason })),
-    currentStep: view.steps.length > 0 ? view.steps.findIndex((s) => s.key === current) + 1 : null,
-    // Never pending: this engine rebuilds the whole journey when the household
-    // moves, so a stored one is either current or it is being replaced. There is
-    // no state where the steps are right and their positions are not.
-    rebuildPending: false,
-    orderSource: 'model',
-    updatedAt: view.generatedAt.toISOString(),
+    id: stage.key,
+    order: stage.order,
+    kind: LEGACY_KIND[stage.key],
+    title: stage.title,
+    subtitle: stage.subtitle ?? '',
+    description: '',
+    why: '',
+    reason: '',
+    icon: LEGACY_ICON[stage.key],
+    status: LEGACY_STATUS[stage.status],
+    progress: stage.progress ?? 0,
+    current: dollars ? stage.current : null,
+    target: dollars ? stage.target : null,
+    monthlyFunding: 0,
+    projectedDate: null,
+    action: '',
+    rateShaped: false,
+    fact: '',
+    notes: [] as string[],
+    note: '',
   };
 }
 
-export async function readStoredPath(
-  tenantId: string,
-  userId: string,
-): Promise<PathView | null> {
-  // Whichever engine is building journeys is the one every reader has to read.
-  // The chat agent and the plan report both come through here, and while this
-  // answered only from v1 the assistant described a path the page was no longer
-  // showing: a different order, different steps, and steps the journey had left
-  // out. Two answers to "what should I do next" is worse than either.
-  if ((await journeyEngine()) === 'v2') return readStoredJourney(tenantId, userId);
-
-  const stored = await readActivePath(tenantId);
-  if (!stored) return null;
-
-  const { ctx, candidates, fingerprint } = await pathInputs(tenantId, userId);
-  const { steps, notApplicable, leftOut, reasons, generatedAt } = storedPath(candidates, ctx, stored);
-  const current = currentStepKey(steps);
-
-  return {
-    steps: steps.map((step, index) => ({
-      step: index + 1,
-      title: step.title,
-      why: step.why,
-      reason: reasons.get(step.key) ?? '',
-      status: step.status,
-      rateShaped: step.rateShaped,
-      current: step.current,
-      target: step.target,
-      monthlyFunding: step.monthlyFunding,
-      projectedDate: step.projectedDate,
-      action: step.action,
-      fact: step.fact,
-    })),
-    notApplicable: notApplicable.map((c) => ({ title: c.title })),
-    leftOut: leftOut.map((o) => ({ title: o.candidate.title, reason: o.reason })),
-    currentStep: steps.length > 0 ? steps.findIndex((s) => s.key === current) + 1 : null,
-    // The same question `readFinancialPath` asks before it regenerates, asked
-    // by the reader that must not.
-    rebuildPending: regenerationReason(stored, candidates, fingerprint) !== null,
-    orderSource: stored.orderSource,
-    updatedAt: generatedAt.toISOString(),
-  };
-}
-
-/** The wire shape of the whole path. One builder, so every reader agrees. */
-function serializePath(
-  path: Awaited<ReturnType<typeof readFinancialPath>>,
+/** The wire shape: the new fields, and the old ones mapped from them. */
+export function serializeFixedJourney(
+  ctx: PathContext,
+  view: JourneyView,
+  updatedAt: Date,
+  readiness: PathReadiness | null,
 ) {
-  const { ctx, steps, notApplicable, leftOut, readiness, reasons, generatedAt, reason, orderSource } = path;
   return {
-    steps: steps.map((step, index) => serializeStep(step, index, reasons.get(step.key))),
-    // Off the path, so they carry no number and no figures. One list, because
-    // the page shows one list: what puts a step here differs, what you can do
-    // about it does not. `reason` says why it is off, and is empty for a step
-    // the person took off themselves, since they already know.
-    offPath: [
-      ...notApplicable.map((c) => ({ id: c.key, title: c.title, reason: '', byYou: true })),
-      ...leftOut.map((o) => ({
-        id: o.candidate.key,
-        title: o.candidate.title,
-        reason: o.reason,
-        byYou: false,
-      })),
-    ],
-    currentStepId: currentStepKey(steps),
-    // When this order was chosen and what chose it, so the page can say why the
-    // path it is showing is the one it is.
-    updatedAt: generatedAt.toISOString(),
-    updatedReason: reason,
-    // Who chose this sequence. The page explains the order to the reader, and
-    // the explanation is a different one when nothing weighed their situation.
-    orderSource,
-    summary: pathSummary(ctx, steps, readiness),
+    steps: view.stages.map(legacyStep),
+    offPath: [] as Array<{ id: string; title: string; reason: string; byYou: boolean }>,
+    currentStepId: view.currentStageKey,
+    updatedAt: updatedAt.toISOString(),
+    updatedReason: '',
+    // Nothing chose this order: it is the same for everyone.
+    orderSource: 'deterministic' as const,
+    summary: { ...pathSummary(ctx, [], readiness), stepCount: view.stages.length },
+    stages: view.stages,
+    currentStageKey: view.currentStageKey,
+    rateSource: view.rateSource,
+    // Stage 2 asks for the employer match's numbers while one is unknown (spec §11).
+    matchDetailsMissing: matchDetailsMissing(ctx),
   };
 }
 
 /**
- * Which engine builds journeys.
- *
- * One switch for the whole deployment, not a setting a household owns. It began
- * as a per tenant column so the engine could be tried on one account, which is
- * a different question from shipping it: a release is on for everyone or it is
- * not on. Off, and every household stays on the engine they are already on.
+ * When each stage the Default plan has not started yet starts, and with how
+ * much (plan-document.ts stageStarts), from its current phase on read. Empty
+ * with no plan, and on a read that fails: the journey never waits on it.
  */
-async function journeyEngine(): Promise<'v1' | 'v2'> {
-  return (await isFeatureEnabled('journey_v2')) ? 'v2' : 'v1';
-}
-
-/**
- * The sized steps of the path or journey this person already has, for a reader
- * that must never pay for a model call (the Debt page). Nothing stored, no steps.
- */
-export async function readStoredSteps(tenantId: string, userId: string): Promise<SizedStep[]> {
-  if ((await journeyEngine()) === 'v2') {
-    return (await readJourney(tenantId, userId, { generate: false })).steps;
+async function planStarts(tenantId: string, view: JourneyView, goals: PathContext['goals']) {
+  try {
+    const phases = readPlanDocument(await readSystemStored(tenantId), view, null).doc.plan?.phases ?? [];
+    const done = new Set<string>(view.stages.filter((s) => s.status === 'done').map((s) => s.key));
+    const current = currentPhaseIndex(phases, {
+      stageDone: (k) => done.has(k),
+      goalReached: (key) => {
+        const g = goals.find((x) => `goal:${x.id}` === key);
+        return !g || g.currentAmount >= g.targetAmount;
+      },
+    });
+    return stageStarts(phases, current);
+  } catch (e) {
+    console.error(`[financial-path] plan starts failed for ${tenantId}:`, e instanceof Error ? e.message : e);
+    return {};
   }
-  const stored = await readActivePath(tenantId);
-  if (!stored) return [];
-  const { ctx, candidates } = await pathInputs(tenantId, userId);
-  return storedPath(candidates, ctx, stored).steps;
 }
 
-/**
- * A v2 journey in the wire shape v1 already speaks.
- *
- * Identical on purpose. The page, the chat agent and the report all read this
- * endpoint, and a trial that changed the shape would need every one of them
- * changed with it, which is how a trial stops being cheap enough to throw away.
- *
- * `orderSource` is 'model' whenever a model chose the sequence, which in this
- * engine is always: there is no deterministic rail underneath it to fall back
- * to. Where there is no journey at all the steps are empty, and the page's own
- * empty state answers for it.
- */
-function serializeJourney(view: Awaited<ReturnType<typeof readJourney>>) {
-  const { ctx, readiness, steps, notApplicable, leftOut, generatedAt, reason } = view;
+async function journeyResponse(tenantId: string, userId: string) {
+  const { ctx, view, updatedAt } = await readFixedJourney(tenantId, userId);
+  const [readiness, protection, starts] = await Promise.all([
+    readPathReadiness(ctx, tenantId, userId),
+    protectionFor(tenantId, ctx),
+    planStarts(tenantId, view, ctx.goals),
+  ]);
   return {
-    // No placement clause. v1 pays a model to say where a step sits relative to
-    // the others; this engine spends that sentence on `why` instead, which is
-    // already on the step.
-    steps: steps.map((step, index) => serializeStep(step, index)),
-    offPath: [
-      ...notApplicable.map((c) => ({ id: c.key, title: c.title, reason: '', byYou: true })),
-      ...leftOut.map((o) => ({
-        id: o.candidate.key,
-        title: o.candidate.title,
-        reason: o.reason,
-        byYou: false,
-      })),
-    ],
-    currentStepId: currentStepKey(steps),
-    updatedAt: generatedAt.toISOString(),
-    updatedReason: reason,
-    orderSource: 'model' as const,
-    summary: pathSummary(ctx, steps, readiness),
+    ...serializeFixedJourney(ctx, view, updatedAt, readiness),
+    protection,
+    // "Starts about Jun 2027, $600 a month" on a stage a later phase of the Default funds.
+    planStarts: starts,
+    // The goals the current stage holds (spec §5). Listed on that stage only.
+    unlockedGoals: unlockedGoals(view, ctx.goals, new Date()).map((g) => ({
+      id: g.id,
+      name: g.name,
+      monthlyContribution: g.monthlyContribution ?? null,
+    })),
   };
 }
 
-// GET / — this person's path: the steps that apply to them, in order, sized.
+// GET / — this person's journey: the 8 fixed stages, where they stand on each.
 financialPathRoutes.get("/", async (c) => {
   const session = c.get("session");
-  if ((await journeyEngine()) === 'v2') {
-    const view = await readJourney(session.tenantId, session.userId);
-    // Nothing to show and nothing stored to fall back on. A 200 with no steps
-    // renders as a finished journey, so this fails instead and the page shows
-    // the error state it already has.
-    if (view.reason === 'generation_failed') {
-      return c.json({ error: "We could not build your journey" }, 503);
-    }
-    return c.json(serializeJourney(view));
-  }
-  return c.json(serializePath(await readFinancialPath(session.tenantId, session.userId)));
+  return c.json(await journeyResponse(session.tenantId, session.userId));
 });
 
-// PATCH /steps/:key — where this person stands on one step of their path.
+// The body of PATCH /steps/:key, shared by the live route and the v1
+// `markAndReadPath`.
 //
-// `done` is a tick, and it only decides a step no figure measures. A measured
-// step goes on completing itself from the balances behind it, in both
-// directions, so a tick can never pin one against its own figures.
+// On the live route (the fixed journey): `done` and `not_applicable` both tick
+// a stage done, allowed on the current stage or an earlier one and never on
+// stage 8. `pending` takes a tick away on any stage. `note` is ignored.
 //
-// `not_applicable` takes the step off the path entirely: it stops being
-// counted, numbered, funded and shown. `pending` is how it comes back, which is
-// why it is a status rather than a delete.
+// The v1 meanings apply only to `markAndReadPath`: there `done` decides a step
+// no figure measures, `not_applicable` takes the step off the path, and
+// `pending` brings it back.
 const markSchema = z.object({
   status: z.enum(['pending', 'done', 'not_applicable']),
   note: z.string().max(500).optional(),
@@ -605,33 +425,40 @@ export async function markAndReadPath(
   return readFinancialPath(tenantId, userId, inputs);
 }
 
+// On the fixed journey: `done` and `not_applicable` both tick the stage done,
+// allowed on the current stage or an earlier one, never stage 8. `pending`
+// takes a tick away on any stage. The answer is the journey after the mark.
 financialPathRoutes.patch("/steps/:key", async (c) => {
   const session = c.get("session");
   const parsed = markSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "Invalid request" }, 400);
 
-  if ((await journeyEngine()) === 'v2') {
-    const marked = await markJourneyStep(
-      session.tenantId,
-      c.req.param("key"),
-      parsed.data.status,
-      parsed.data.note,
-    );
-    if (!marked) return c.json({ error: "That step is not on your path" }, 404);
-    // `generate: false` — a tick must never buy a new journey.
-    return c.json(
-      serializeJourney(await readJourney(session.tenantId, session.userId, { generate: false })),
-    );
+  const key = c.req.param("key");
+  if (!isStageKey(key)) return c.json({ error: "That step is not on your path" }, 404);
+
+  const done = parsed.data.status !== 'pending';
+  if (done) {
+    const { view } = await readFixedJourney(session.tenantId, session.userId);
+    if (!canMarkDone(view, key)) {
+      return c.json({ error: "Only the stage you are on, or an earlier one, can be marked done" }, 400);
+    }
   }
+  await setStageMark(session.tenantId, key, done);
+  return c.json(await journeyResponse(session.tenantId, session.userId));
+});
 
-  const path = await markAndReadPath(
-    session.tenantId,
-    session.userId,
-    c.req.param("key"),
-    parsed.data.status,
-    parsed.data.note,
-  );
-  if (!path) return c.json({ error: "That step is not on your path" }, 404);
+const protectionSchema = z.object({ done: z.boolean() });
 
-  return c.json(serializePath(path));
+// Tick a Protection item, or take the tick away. The item is its bare name
+// ('will'). The answer is the journey after the tick, as /steps/:key answers.
+financialPathRoutes.patch("/protection/:item", async (c) => {
+  const session = c.get("session");
+  const parsed = protectionSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: "Invalid request" }, 400);
+
+  const item = c.req.param("item");
+  if (!isProtectionItem(item)) return c.json({ error: "Not a protection item" }, 404);
+
+  await setProtectionDone(session.tenantId, item, parsed.data.done);
+  return c.json(await journeyResponse(session.tenantId, session.userId));
 });

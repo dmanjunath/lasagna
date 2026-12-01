@@ -3,11 +3,15 @@ import { eq, and, desc, inArray, insights, accounts, transactions, sql } from "@
 import { db } from "../lib/db.js";
 import { type AuthEnv } from "../middleware/auth.js";
 import {
+  DONE_ACTIONS_IN_PROMPT,
+  DONE_ACTIONS_ORDER,
+  doneActionsSince,
   generateInsights,
   heldSecurityNames,
   observesRatherThanActs,
   personalizesPortfolio,
   pricesTaxSaving,
+  stageDoneActionsWhere,
   statesAGuessedSpan,
   taxSafeImpactColor,
   NO_HELD_SECURITIES,
@@ -25,7 +29,7 @@ import {
   SPEND_CUTS_PRODUCER,
   type SpendCutMetadata,
 } from "../lib/spend-cuts.js";
-import { readPathSteps } from "../lib/path-generator.js";
+import { actionKeyOrNull, actionKeyRank, activeGoals } from "../lib/action-keys.js";
 import { readHouseholdProfile } from "../lib/profile-resolver.js";
 import { UUID_RE } from "../lib/taxonomy.js";
 import { env } from "../lib/env.js";
@@ -79,19 +83,15 @@ function loadActiveInsights(tenantId: string) {
  * urgency decides the order WITHIN a step, which is what the SQL above already
  * gives us. The sort is stable, so nothing else has to be re-stated here.
  *
- * An action with no step is shown, after every action that has one. Dropping it
- * would silently lose real advice the path has no rung for, like a fraud alert
- * or a document to file.
+ * An action with no key is shown, after every action that has one. A goal
+ * action sorts after the stages, a protection action after the goals.
  */
-function inPathOrder<T extends { pathStepKey: string | null }>(
-  rows: T[],
-  steps: Awaited<ReturnType<typeof readPathSteps>>,
-): T[] {
-  if (steps.length === 0) return rows;
-  const position = new Map(steps.map((s) => [s.key, s.step]));
-  // A key that no longer names a step on the active path is treated exactly as
-  // no key at all, which is what keeps a regenerated path from hiding anything.
-  const at = (row: T) => position.get(row.pathStepKey ?? "") ?? Number.MAX_SAFE_INTEGER;
+function inPathOrder<T extends { pathStepKey: string | null; metadata?: unknown }>(rows: T[]): T[] {
+  // A plan action carries its place in the current phase (insights-engine.ts), which comes before every other order.
+  const at = (row: T) => {
+    const rank = (row.metadata as { seedRank?: unknown } | null)?.seedRank;
+    return typeof rank === "number" && row.pathStepKey != null ? rank : actionKeyRank(row.pathStepKey);
+  };
   return [...rows].sort((a, b) => at(a) - at(b));
 }
 
@@ -396,19 +396,17 @@ insightsRoutes.get("/", async (c) => {
     }
   }
 
-  const pathSteps = await readPathSteps(session.tenantId);
-  // A key that names no step on the path AS IT STANDS is not an answer, it is a
-  // leftover: the path was reordered, or the step was taken off it, or nothing
-  // has attached this action yet. Resolving here rather than in each reader is
-  // what makes the payload mean what it says — a consumer that trusted the raw
-  // column would file an orphan under a step that is not on the plan.
-  const onPath = new Set(pathSteps.map((s) => s.key));
+  // A key that is not a stage, a live goal or a protection item is a leftover
+  // (the old personalised path wrote its own keys, and a goal can be deleted).
+  // Resolved before ordering, so such a row sorts with the ones that have none.
+  const liveGoalIds = new Set((await activeGoals(session.tenantId)).map((g) => g.id));
+  const keyed = rows.map((r) => ({ ...r, pathStepKey: actionKeyOrNull(r.pathStepKey, liveGoalIds) }));
 
   // The same rules the insert loop applies, applied again on the way out.
   const held = await heldForRequest(session.tenantId);
   // And one overspend action at most, across both producers, so the list is
   // not a run of "you spent more than usual" rows.
-  const shown = capOverspend(inPathOrder(rows, pathSteps).filter((r) => servable(r, held)));
+  const shown = capOverspend(inPathOrder(keyed).filter((r) => servable(r, held)));
 
   // The spend-cut subset, AFTER servable() has had its say. The totals are
   // computed over exactly this array and never as a SQL aggregate: servable()
@@ -465,9 +463,10 @@ insightsRoutes.get("/", async (c) => {
         // When a run last found this action still holds. Equal to createdAt on
         // an action no run has carried forward yet.
         updatedAt: r.updatedAt,
-        // The step of the path this action serves. Null when it serves none, and
-        // null when the key names no step on the path as it stands.
-        pathStepKey: r.pathStepKey && onPath.has(r.pathStepKey) ? r.pathStepKey : null,
+        // The stage, goal or protection item this action serves, already resolved above. Null when none.
+        pathStepKey: r.pathStepKey,
+        // The plan step it was written for (lib/action-seeds.ts), which the scenario page's What to do now matches on. Null when none.
+        seedKey: typeof (r.metadata as { seed?: unknown } | null)?.seed === "string" ? (r.metadata as { seed: string }).seed : null,
         // The figure, as a number rather than as the words in `impact`. Null on
         // every model-authored row, and monthlyValue null on a one-off.
         monthlyValue: r.monthlyValue == null ? null : Number(r.monthlyValue),
@@ -589,6 +588,32 @@ insightsRoutes.post("/:id/snooze", async (c) => {
     .where(and(eq(insights.id, id), eq(insights.tenantId, session.tenantId)));
 
   return c.json({ ok: true, snoozedUntil: until.toISOString() });
+});
+
+// The actions this household marked done that serve a journey stage, newest
+// first. The journey lists them as done under their stage. The window, order
+// and cap are the daily prompt's, so every row here is one the model is told
+// not to suggest again. The same copy rules as the open list apply, so a row
+// that is not servable stays hidden here too.
+insightsRoutes.get("/done", async (c) => {
+  const session = c.get("session");
+  const rows = await db
+    .select()
+    .from(insights)
+    .where(stageDoneActionsWhere(session.tenantId, doneActionsSince(new Date())))
+    .orderBy(...DONE_ACTIONS_ORDER)
+    .limit(DONE_ACTIONS_IN_PROMPT);
+  const held = await heldForRequest(session.tenantId);
+  return c.json({
+    insights: rows
+      .filter((r) => servable(r, held))
+      .map((r) => ({
+        id: r.id,
+        title: r.title,
+        pathStepKey: r.pathStepKey!,
+        actedOnAt: r.actedOn!.toISOString(),
+      })),
+  });
 });
 
 // Get dismissed/historical insights

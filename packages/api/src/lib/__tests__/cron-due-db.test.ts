@@ -19,6 +19,8 @@ vi.mock("../spend-cuts.js", () => ({ generateSpendCuts: vi.fn() }));
 vi.mock("../sync.js", () => ({ syncItem: vi.fn() }));
 vi.mock("../billing.js", () => ({ resolveTenantPlan: async () => "free" }));
 vi.mock("../value-estimate.js", () => ({ refreshValueEstimates: vi.fn() }));
+vi.mock("../card-carry-check.js", () => ({ runCardChecks: vi.fn() }));
+vi.mock("../financial-plan-writer.js", () => ({ writeSystemPlanIfDue: vi.fn(async () => "fresh") }));
 
 import { tenantsWorthGenerating } from "../cron.js";
 

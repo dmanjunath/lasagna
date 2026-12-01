@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 // mock it so these pure-function tests stay DB/network-free.
 vi.mock("../plaid.js", () => ({ plaidClient: {} }));
 
-import { mapCategory, categorize } from "../transaction-sync.js";
+import { mapCategory, categorize, autoCategoryKey } from "../transaction-sync.js";
 import type { TenantCategory } from "../taxonomy.js";
 import type { RuleCriteria } from "../category-rules.js";
 
@@ -142,5 +142,18 @@ describe("money arriving on a credit card or loan", () => {
   it("a user rule still wins", () => {
     const rule = { ...mkRule("id-income"), merchantContains: "automatic payment" };
     expect(categorize(taxonomy, [rule], card, pc("INCOME", "INCOME_SALARY"))).toEqual({ categoryId: "id-income", categorySource: "rule" });
+  });
+});
+
+describe("autoCategoryKey (what sync and the remap script both assign before rules)", () => {
+  // The card side of an autopay as Plaid sends it: filed as contractor income, name cut short.
+  const autopay = { name: "AUTOMATIC PAYMENT - THANK", merchantName: null, amount: "-512.40", accountType: "credit" };
+
+  it("files an autopay credit on a card as a transfer, never income", () => {
+    expect(autoCategoryKey(autopay, pc("INCOME", "INCOME_CONTRACTOR"))).toBe("transfer");
+  });
+  it("is the Plaid mapping for everything else", () => {
+    expect(autoCategoryKey({ ...autopay, accountType: "depository" }, pc("INCOME", "INCOME_CONTRACTOR"))).toBe("income");
+    expect(autoCategoryKey({ ...autopay, name: "AIRBNB * HMTEST0002" }, pc("INCOME", "INCOME_RENTAL"))).toBe("income");
   });
 });

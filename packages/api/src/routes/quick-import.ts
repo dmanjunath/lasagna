@@ -13,6 +13,7 @@ import {
   users,
 } from "@lasagna/core";
 import { db } from "../lib/db.js";
+import { matchColumns } from "../lib/employer-match-write.js";
 import { getModel, getModelSlug } from "../agent/agent.js";
 import { actualLlmCostUsd, logLlmUsage } from "../lib/activity.js";
 import { type AuthEnv } from "../middleware/auth.js";
@@ -530,8 +531,12 @@ quickImportRoutes.post("/commit", async (c) => {
       if (profile.riskTolerance) values.riskTolerance = profile.riskTolerance;
       if (profile.retirementAge !== null && profile.retirementAge !== undefined)
         values.retirementAge = Math.round(profile.retirementAge);
-      if (profile.employerMatch !== null && profile.employerMatch !== undefined)
-        values.employerMatch = String(profile.employerMatch);
+      // Written as a client from before spec §11 sends it, so the rate, the
+      // limit and the old single column stay consistent.
+      if (profile.employerMatch !== null && profile.employerMatch !== undefined) {
+        const stored = await tx.query.userProfiles.findFirst({ where: eq(userProfiles.userId, session.userId) });
+        Object.assign(values, matchColumns(stored, { employerMatchPercent: profile.employerMatch }, undefined, new Date()));
+      }
       if (profile.dependentCount !== null && profile.dependentCount !== undefined)
         values.dependentCount = Math.round(profile.dependentCount);
       if (profile.hasHDHP !== null && profile.hasHDHP !== undefined)

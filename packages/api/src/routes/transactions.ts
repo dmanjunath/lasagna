@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { eq, and, sql, desc, asc, inArray, transactions, accounts, categories, categoryGroups, type SQL } from "@lasagna/core";
+import { eq, and, sql, desc, asc, transactions, accounts, categories, categoryGroups, type SQL } from "@lasagna/core";
 import { db } from "../lib/db.js";
 import { type AuthEnv } from "../middleware/auth.js";
 import { buildPeriods } from "../lib/trend.js";
@@ -7,6 +7,8 @@ import { categoryUsual, computeCashFlow, cashFlowForFilter } from "../lib/cash-f
 import { validateQueryBody, buildKeysetPredicate, encodeCursor, cursorForRow } from "../lib/txn-query.js";
 import { loadTaxonomy, UUID_RE } from "../lib/taxonomy.js";
 import { isIncome, isTransfer, parseTxnFilterQuery, txnFilterConditions } from "../lib/txn-filter.js";
+import { rowSuggestions } from "./suggestions.js";
+import { applyTxnUpdates, bulkTxnIdsError, parseTxnUpdates } from "../lib/edits/transactions.js";
 
 export const transactionRoutes = new Hono<AuthEnv>();
 
@@ -18,6 +20,8 @@ function queryFilter(c: { req: { query: (k: string) => string | undefined; queri
 // GET / - List transactions with pagination and filters
 transactionRoutes.get("/", async (c) => {
   const session = c.get("session");
+  // First: it re-validates the pending suggestions, so the hasSuggestion filter below sees no stale one.
+  const suggestions = await rowSuggestions(session.tenantId, "transactions");
   const page = Math.max(1, parseInt(c.req.query("page") || "1", 10));
   const limit = Math.min(100, Math.max(1, parseInt(c.req.query("limit") || "50", 10)));
   const category = c.req.query("category");
@@ -65,7 +69,7 @@ transactionRoutes.get("/", async (c) => {
   ]);
 
   return c.json({
-    transactions: rows,
+    transactions: rows.map((r) => ({ ...r, suggestion: suggestions.get(r.id) ?? null })),
     total: countResult[0]?.count ?? 0,
     page,
     pageSize: limit,
@@ -76,6 +80,8 @@ transactionRoutes.get("/", async (c) => {
 // group + keyset-cursor pagination in one place (spec: transactions-page).
 transactionRoutes.post("/query", async (c) => {
   const session = c.get("session");
+  // First: it re-validates the pending suggestions, so the hasSuggestion filter below sees no stale one.
+  const suggestions = await rowSuggestions(session.tenantId, "transactions");
   const parsed = validateQueryBody(await c.req.json().catch(() => ({})));
   if ("error" in parsed) return c.json({ error: parsed.error }, 400);
   const { filters, groupBy, sort, limit, cursor } = parsed.ok;
@@ -209,7 +215,7 @@ transactionRoutes.post("/query", async (c) => {
     ? encodeCursor(cursorForRow(sort, last))
     : null;
 
-  return c.json({ mode: "list", transactions: page, nextCursor, summary });
+  return c.json({ mode: "list", transactions: page.map((r) => ({ ...r, suggestion: suggestions.get(r.id) ?? null })), nextCursor, summary });
 });
 
 // PATCH /:id - Update a transaction's category, merchantName, notes, and/or excluded
@@ -239,54 +245,6 @@ transactionRoutes.get("/merchants", async (c) => {
   });
 });
 
-// The editable fields of a PATCH body, validated. Shared by the single-row and
-// the bulk route so both accept exactly the same fields.
-async function parseTxnUpdates(
-  body: any,
-  tenantId: string,
-): Promise<{ updates: Record<string, unknown>; categoryChanged: boolean } | { error: string }> {
-  const updates: Record<string, unknown> = {};
-  let categoryChanged = false;
-
-  if (body.category !== undefined) {
-    // Category ids only. Disabled targets are rejected: pickers hide them,
-    // so only stale clients send one.
-    if (typeof body.category !== "string" || !UUID_RE.test(body.category)) {
-      return { error: "Invalid category" };
-    }
-    const taxonomy = await loadTaxonomy(tenantId);
-    const target = taxonomy.find((t) => t.id === body.category);
-    if (!target) return { error: "Invalid category" };
-    if (target.disabledAt) return { error: "Category is disabled" };
-    updates.categoryId = target.id;
-    updates.categorySource = "manual";
-    updates.linkedTransactionId = null;
-    categoryChanged = true;
-  }
-  if (body.merchantName === null) {
-    // Drops a rename, back to the bank's own description.
-    updates.merchantName = null;
-    updates.merchantEditedAt = null;
-  } else if (body.merchantName !== undefined) {
-    if (typeof body.merchantName !== 'string') return { error: "merchantName must be a string" };
-    const m = body.merchantName.trim();
-    if (!m || m.length > 255) return { error: "merchantName must be 1-255 characters" };
-    updates.merchantName = m;
-    updates.merchantEditedAt = new Date();
-  }
-  if (body.notes !== undefined) {
-    if (typeof body.notes !== 'string') return { error: "notes must be a string" };
-    const n = body.notes;
-    if (n.length > 2000) return { error: "notes must be at most 2000 characters" };
-    updates.notes = n.trim() === "" ? null : n;
-  }
-  if (body.excluded !== undefined) {
-    if (typeof body.excluded !== 'boolean') return { error: "excluded must be a boolean" };
-    updates.excludedAt = body.excluded ? new Date() : null;
-  }
-  return { updates, categoryChanged };
-}
-
 // PATCH /bulk - Apply the same field edits to many transactions at once.
 // Registered before /:id so "bulk" is not read as a transaction id.
 transactionRoutes.patch("/bulk", async (c) => {
@@ -294,37 +252,17 @@ transactionRoutes.patch("/bulk", async (c) => {
   const body = await c.req.json();
 
   const ids = body.ids;
-  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 500 || !ids.every((id: unknown) => typeof id === "string" && UUID_RE.test(id))) {
-    return c.json({ error: "ids must be 1-500 transaction ids" }, 400);
-  }
+  const idsError = bulkTxnIdsError(ids);
+  if (idsError) return c.json({ error: idsError }, 400);
   const parsed = await parseTxnUpdates(body, session.tenantId);
   if ("error" in parsed) return c.json({ error: parsed.error }, 400);
   const { updates, categoryChanged } = parsed;
   if (Object.keys(updates).length === 0) return c.json({ success: true, updated: 0 });
 
-  const existing = await db.select({ id: transactions.id, linkedTransactionId: transactions.linkedTransactionId })
-    .from(transactions)
-    .where(and(eq(transactions.tenantId, session.tenantId), inArray(transactions.id, ids)));
-  if (existing.length !== new Set(ids).size) return c.json({ error: "Transaction not found" }, 404);
+  const applied = await applyTxnUpdates(session.tenantId, ids, updates, categoryChanged);
+  if ("error" in applied) return c.json({ error: applied.error }, 404);
 
-  await db.transaction(async (tx) => {
-    await tx.update(transactions)
-      .set(updates as any)
-      .where(and(eq(transactions.tenantId, session.tenantId), inArray(transactions.id, ids)));
-
-    // Same rule as the single-row route: a recategorized transfer frees its
-    // partner. A partner that is itself in the selection was just updated.
-    const partners = categoryChanged
-      ? existing.map((t) => t.linkedTransactionId).filter((p): p is string => p != null && !ids.includes(p))
-      : [];
-    if (partners.length > 0) {
-      await tx.update(transactions)
-        .set({ linkedTransactionId: null })
-        .where(and(eq(transactions.tenantId, session.tenantId), inArray(transactions.id, partners)));
-    }
-  });
-
-  return c.json({ success: true, updated: existing.length });
+  return c.json({ success: true, updated: applied.updated });
 });
 
 transactionRoutes.patch("/:id", async (c) => {
@@ -339,24 +277,8 @@ transactionRoutes.patch("/:id", async (c) => {
   // No fields provided — no-op
   if (Object.keys(updates).length === 0) return c.json({ success: true });
 
-  const existing = await db.query.transactions.findFirst({
-    where: and(eq(transactions.id, id), eq(transactions.tenantId, session.tenantId)),
-  });
-  if (!existing) return c.json({ error: "Transaction not found" }, 404);
-
-  await db.transaction(async (tx) => {
-    await tx.update(transactions)
-      .set(updates as any)
-      .where(eq(transactions.id, id));
-
-    // Unlink the partner of a transfer pair only when category changed.
-    // The partner keeps category=transfer and re-enters the matcher pool.
-    if (categoryChanged && existing.linkedTransactionId) {
-      await tx.update(transactions)
-        .set({ linkedTransactionId: null })
-        .where(and(eq(transactions.id, existing.linkedTransactionId), eq(transactions.tenantId, session.tenantId)));
-    }
-  });
+  const applied = await applyTxnUpdates(session.tenantId, [id], updates, categoryChanged);
+  if ("error" in applied) return c.json({ error: applied.error }, 404);
 
   return c.json({ success: true });
 });

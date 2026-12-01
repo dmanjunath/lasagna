@@ -186,3 +186,16 @@ describe('portfolio-aggregator', () => {
     });
   });
 });
+
+describe("a class the household set (suggestions job, holding.assetClass)", () => {
+  it("wins over the ticker list and the type guess, and the holding keeps its id", () => {
+    const out = aggregatePortfolio([
+      { id: "h1", ticker: "VTI", value: 100, shares: 1, name: "Total market", account: "Brokerage", costBasis: null, securityType: "etf", assetClassSet: "Bonds" },
+      { id: "h2", ticker: "ZZREIT", value: 50, shares: 1, name: "Synthetic Realty Index", account: "Brokerage", costBasis: null, securityType: "etf" },
+    ]);
+    const bonds = out.assetClasses.find((a) => a.name === "Bonds")!;
+    expect(bonds.value).toBe(100);
+    expect(bonds.categories[0]!.holdings[0]!).toMatchObject({ id: "h1", assetClassSet: "Bonds" });
+    expect(out.assetClasses.find((a) => a.name === "US Stocks")!.categories[0]!.holdings[0]!.id).toBe("h2");
+  });
+});

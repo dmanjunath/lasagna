@@ -28,6 +28,7 @@ vi.mock("@lasagna/core", () => ({
     id: "financialPlans.id",
     tenantId: "financialPlans.tenantId",
     userId: "financialPlans.userId",
+    kind: "financialPlans.kind",
     status: "financialPlans.status",
     regenStartedAt: "financialPlans.regenStartedAt",
   },
@@ -53,6 +54,7 @@ interface PlanRow {
   userId: string;
   status: string;
   regenStartedAt: Date | null;
+  kind?: string;
 }
 const attempts: AttemptRow[] = [];
 const plans: PlanRow[] = [];
@@ -63,7 +65,11 @@ const executed: { text: string; values: unknown[] }[] = [];
 function matches(node: unknown, row: Record<string, unknown>): boolean {
   if (!Array.isArray(node)) return true;
   const [op, ...rest] = node as [string, ...unknown[]];
-  const field = (col: unknown) => row[String(col).split(".")[1]!];
+  // A row without kind is a retirement plan, as the column default makes it.
+  const field = (col: unknown) => {
+    const key = String(col).split(".")[1]!;
+    return key === "kind" ? (row.kind ?? "retirement") : row[key];
+  };
   switch (op) {
     case "and":
       return rest.every((child) => matches(child, row));
@@ -123,6 +129,7 @@ vi.mock("../db.js", () => ({
     // Serialized per call, which is what the real advisory lock buys: two
     // concurrent claims cannot interleave their count and their insert.
     transaction: async <T>(fn: (t: typeof tx) => Promise<T>): Promise<T> => fn(tx),
+    select: () => selectChain(attempts),
     update: () => ({
       set: (vals: Record<string, unknown>) => ({
         where: (w: unknown) => {
@@ -141,10 +148,8 @@ vi.mock("../db.js", () => ({
 
 import {
   claimPlanRegeneration,
-  beginStructuredRun,
-  endStructuredRun,
+  readNextWriteAt,
   PLAN_REGEN_WINDOW_MS,
-  STRUCTURED_RUN_STALE_MS,
 } from "../plan-regen-guard.js";
 
 const TENANT = "tenant-1";
@@ -290,34 +295,47 @@ describe("the counter is not in this process", () => {
   });
 });
 
-describe("the in-flight claim on a structured plan", () => {
-  it("lets one run in and turns the next away", async () => {
-    expect(await beginStructuredRun(TENANT, "user-a", PLAN_ID)).toBe(true);
-    expect(await beginStructuredRun(TENANT, "user-a", PLAN_ID)).toBe(false);
+describe("financial scenario writes (spec §12)", () => {
+  it("say the rule and that a failed write counts, with no time (each client says it in local time)", async () => {
+    attemptAgedMs(TENANT, 60_000);
+    attemptAgedMs(TENANT, 30_000);
+    for (const source of ["scenario-create", "scenario-fork", "scenario-feedback", "scenario-retry"] as const) {
+      const denial = await claimPlanRegeneration(TENANT, source);
+      expect(denial?.error).toBe(
+        "Your household can write scenarios twice every 24 hours, and both have been used. A write that fails still counts.",
+      );
+      expect(Date.parse(denial!.retryAfter)).toBeGreaterThan(Date.now());
+    }
   });
 
-  it("frees the plan when the run ends", async () => {
-    await beginStructuredRun(TENANT, "user-a", PLAN_ID);
-    await endStructuredRun(TENANT, "user-a", PLAN_ID);
-    expect(plans[0]!.regenStartedAt).toBeNull();
-    expect(await beginStructuredRun(TENANT, "user-a", PLAN_ID)).toBe(true);
+  it("share the household's budget with the old plan routes", async () => {
+    expect(await claimPlanRegeneration(TENANT, "scenario-create")).toBeNull();
+    expect(await claimPlanRegeneration(TENANT, "plan-create")).toBeNull();
+    expect(await claimPlanRegeneration(TENANT, "scenario-feedback")).not.toBeNull();
+  });
+});
+
+describe("readNextWriteAt", () => {
+  it("is null with no attempt or one attempt in the window", async () => {
+    expect(await readNextWriteAt(TENANT)).toBeNull();
+    attemptAgedMs(TENANT, 60_000);
+    expect(await readNextWriteAt(TENANT)).toBeNull();
   });
 
-  it("takes over a claim left behind by a dead process", async () => {
-    plans[0]!.regenStartedAt = new Date(Date.now() - STRUCTURED_RUN_STALE_MS - 60_000);
-    expect(await beginStructuredRun(TENANT, "user-a", PLAN_ID)).toBe(true);
+  it("is the older attempt plus 24 hours once both are spent, and spends nothing", async () => {
+    attemptAgedMs(TENANT, 2 * 60 * 60 * 1000);
+    attemptAgedMs(TENANT, 60_000);
+    const expected = attempts[0]!.createdAt.getTime() + PLAN_REGEN_WINDOW_MS;
+    expect(Date.parse((await readNextWriteAt(TENANT))!)).toBe(expected);
+    expect(attempts).toHaveLength(2);
   });
 
-  it("gives the plan to exactly one of two concurrent requests", async () => {
-    const [a, b] = await Promise.all([
-      beginStructuredRun(TENANT, "user-a", PLAN_ID),
-      beginStructuredRun(TENANT, "user-a", PLAN_ID),
-    ]);
-    expect([a, b].filter(Boolean)).toHaveLength(1);
-  });
-
-  it("refuses a plan belonging to another tenant or user", async () => {
-    expect(await beginStructuredRun(OTHER_TENANT, "user-a", PLAN_ID)).toBe(false);
-    expect(await beginStructuredRun(TENANT, "user-b", PLAN_ID)).toBe(false);
+  it("ignores an attempt that rolled out of the window and another household's", async () => {
+    attemptAgedMs(TENANT, PLAN_REGEN_WINDOW_MS + 60_000);
+    attemptAgedMs(TENANT, 60_000);
+    attemptAgedMs(OTHER_TENANT, 60_000);
+    attemptAgedMs(OTHER_TENANT, 30_000);
+    expect(await readNextWriteAt(TENANT)).toBeNull();
+    expect(await readNextWriteAt(OTHER_TENANT)).not.toBeNull();
   });
 });

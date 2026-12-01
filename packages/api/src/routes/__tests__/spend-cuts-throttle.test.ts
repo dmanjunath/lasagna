@@ -93,7 +93,9 @@ vi.mock("../../lib/insights-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/insights-engine.js")>()),
   generateInsights: () => generateInsights(),
 }));
-vi.mock("../../lib/path-generator.js", () => ({ readPathSteps: async () => [] }));
+vi.mock("../../lib/journey-state.js", () => ({ readJourneyForTenant: async () => null, readFixedJourneyForTenant: async () => null }));
+vi.mock("../../lib/financial-plan-store.js", () => ({ readSystemPlan: async () => null }));
+vi.mock("../../lib/action-keys.js", async (orig) => ({ ...(await orig<typeof import("../../lib/action-keys.js")>()), activeGoals: async () => [] }));
 const requestActionsRefresh = vi.fn(async () => undefined);
 vi.mock("../../lib/actions-refresh.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/actions-refresh.js")>()),

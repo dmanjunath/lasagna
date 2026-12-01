@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   resolveProfile,
+  maxEmployerAddPct,
   splitProfileInput,
   isAdultOn,
   HOUSEHOLD_FIELDS,
@@ -24,6 +25,7 @@ const personal: PersonalProfileRow = {
   riskTolerance: "moderate",
   retirementAge: 65,
   employerMatch: "4.00",
+  workplaceContribution: "6.00",
   hasHDHP: true,
   isPSLFEligible: false,
 };
@@ -38,6 +40,7 @@ describe("resolveProfile", () => {
     expect(resolved.riskTolerance).toBe("moderate");
     expect(resolved.retirementAge).toBe(65);
     expect(resolved.employerMatchPercent).toBe(4);
+    expect(resolved.workplaceContributionPercent).toBe(6);
     expect(resolved.hasHDHP).toBe(true);
     expect(resolved.isPSLFEligible).toBe(false);
     // Household fields come from `household`
@@ -69,6 +72,7 @@ describe("resolveProfile", () => {
     expect(resolved.riskTolerance).toBeNull();
     expect(resolved.retirementAge).toBeNull();
     expect(resolved.employerMatchPercent).toBeNull();
+    expect(resolved.workplaceContributionPercent).toBeNull();
     expect(resolved.hasHDHP).toBeNull();
     expect(resolved.isPSLFEligible).toBeNull();
     // Household fields still resolve
@@ -84,6 +88,62 @@ describe("resolveProfile", () => {
     expect(resolved.dependentCount).toBeNull();
     // Personal still resolves
     expect(resolved.annualIncome).toBe(120000);
+  });
+});
+
+describe("the employer match (spec §11)", () => {
+  const plan = { ...personal, employerMatch: "3.00", hasWorkplacePlan: true, employerMatchText: "50% up to 6%" };
+
+  it("reads the rate, the limit and where they came from, and the most the employer adds", () => {
+    const r = resolveProfile(null, { ...plan, employerMatchRate: "50.00", employerMatchLimit: "6.00", employerMatchSource: "model", employerMatchReadAt: new Date("2026-11-27T10:00:00Z") });
+    expect(r.hasWorkplacePlan).toBe(true);
+    expect(r.employerMatchText).toBe("50% up to 6%");
+    expect(r.employerMatchRatePct).toBe(50);
+    expect(r.employerMatchLimitPct).toBe(6);
+    expect(r.employerMatchSource).toBe("model");
+    expect(r.employerMatchReadAt).toBe("2026-11-27T10:00:00.000Z");
+    expect(r.employerMatchPercent).toBe(3);
+  });
+
+  it("is 0 for a plan that matches nothing, and unknown while a number is missing", () => {
+    expect(resolveProfile(null, { ...plan, employerMatchRate: "0.00", employerMatchLimit: null }).employerMatchPercent).toBe(0);
+    expect(resolveProfile(null, { ...plan, employerMatchRate: "50.00", employerMatchLimit: null }).employerMatchPercent).toBeNull();
+    expect(resolveProfile(null, { ...plan, employerMatchRate: null, employerMatchLimit: "6.00" }).employerMatchPercent).toBeNull();
+  });
+
+  it("reads a row with only the old single match as the migration's backfill does", () => {
+    const r = resolveProfile(null, { ...personal, employerMatch: "4.00" });
+    // Our split of their single answer, not numbers they set: words they write later are read.
+    expect(r).toMatchObject({ hasWorkplacePlan: true, employerMatchRatePct: 100, employerMatchLimitPct: 4, employerMatchSource: null, employerMatchPercent: 4 });
+    const none = resolveProfile(null, { ...personal, employerMatch: "0.00" });
+    expect(none).toMatchObject({ hasWorkplacePlan: true, employerMatchRatePct: 0, employerMatchLimitPct: null, employerMatchPercent: 0 });
+    const blank = resolveProfile(null, { ...personal, employerMatch: null, workplaceContribution: null });
+    expect(blank).toMatchObject({ hasWorkplacePlan: null, employerMatchRatePct: null, employerMatchPercent: null });
+  });
+
+  it("no plan has no match", () => {
+    const r = resolveProfile(null, { ...personal, employerMatch: null, hasWorkplacePlan: false });
+    expect(r).toMatchObject({ hasWorkplacePlan: false, employerMatchPercent: null, employerMatchRatePct: null });
+  });
+
+  it("caps the most the employer adds at 25% of pay (review M2)", () => {
+    expect(maxEmployerAddPct(200, 100)).toBe(25);
+    expect(resolveProfile(null, { ...plan, employerMatchRate: "200.00", employerMatchLimit: "50.00" }).employerMatchPercent).toBe(25);
+  });
+
+  it("reads an old single match over 100 as a plan with no numbers (review M3)", () => {
+    expect(resolveProfile(null, { ...personal, employerMatch: "150.00" })).toMatchObject({
+      hasWorkplacePlan: true, employerMatchRatePct: null, employerMatchLimitPct: null, employerMatchPercent: null,
+    });
+  });
+
+  it("maxEmployerAddPct is rate x limit / 100", () => {
+    expect(maxEmployerAddPct(50, 6)).toBe(3);
+    expect(maxEmployerAddPct(100, 4)).toBe(4);
+    expect(maxEmployerAddPct(50, 5)).toBe(2.5);
+    expect(maxEmployerAddPct(0, null)).toBe(0);
+    expect(maxEmployerAddPct(50, null)).toBeNull();
+    expect(maxEmployerAddPct(null, 6)).toBeNull();
   });
 });
 
@@ -122,6 +182,12 @@ describe("splitProfileInput", () => {
     expect(personalValues).not.toHaveProperty("filingStatus");
   });
 
+  it("carries the workplace plan contribution as a personal field, null kept and absence skipped", () => {
+    expect(splitProfileInput({ workplaceContributionPercent: 6 }).personalValues).toEqual({ workplaceContribution: "6" });
+    expect(splitProfileInput({ workplaceContributionPercent: null }).personalValues).toEqual({ workplaceContribution: null });
+    expect(splitProfileInput({ employerMatchPercent: 4 }).personalValues).not.toHaveProperty("workplaceContribution");
+  });
+
   it("only includes fields present in the body (undefined is skipped, null kept)", () => {
     const { householdValues, personalValues } = splitProfileInput({
       annualIncome: null,
@@ -142,11 +208,18 @@ describe("splitProfileInput", () => {
         "annualIncome",
         "dateOfBirth",
         "employerMatch",
+        "employerMatchLimit",
+        "employerMatchRate",
+        "employerMatchReadAt",
+        "employerMatchSource",
+        "employerMatchText",
         "employmentType",
+        "hasWorkplacePlan",
         "hasHDHP",
         "isPSLFEligible",
         "retirementAge",
         "riskTolerance",
+        "workplaceContribution",
       ].sort(),
     );
   });

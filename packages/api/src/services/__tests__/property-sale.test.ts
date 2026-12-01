@@ -69,9 +69,8 @@ vi.mock("../../lib/account-balances.js", () => ({
   LIABILITY_TYPES: new Set(["credit", "loan"]),
   fetchAccountsWithBalances: async () => snapshotAccts,
 }));
-vi.mock("../../lib/spending.js", () => ({
-  computeSpendingTotal: async () => 4000,
-  defaultSpendingWindow: () => ({ startDate: new Date(), endDate: new Date() }),
+vi.mock("../../lib/monthly-spend.js", () => ({
+  readMonthlySpend: async () => ({ monthlyExpenses: 4000, stableMonthlyExpenses: 4000 }),
 }));
 vi.mock("../../lib/profile-resolver.js", () => ({
   readUserPersonalProfile: async () => ({ dateOfBirth: null, annualIncome: null }),

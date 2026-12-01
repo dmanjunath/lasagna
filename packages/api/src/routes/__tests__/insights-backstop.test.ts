@@ -64,7 +64,9 @@ vi.mock("../../lib/actions-refresh.js", async (importOriginal) => ({
   requestActionsRefresh: () => requestActionsRefresh(),
 }));
 vi.mock("../../lib/profile-resolver.js", () => ({ readHouseholdProfile: async () => profile }));
-vi.mock("../../lib/path-generator.js", () => ({ readPathSteps: async () => [] }));
+vi.mock("../../lib/journey-state.js", () => ({ readJourneyForTenant: async () => null, readFixedJourneyForTenant: async () => null }));
+vi.mock("../../lib/financial-plan-store.js", () => ({ readSystemPlan: async () => null }));
+vi.mock("../../lib/action-keys.js", async (orig) => ({ ...(await orig<typeof import("../../lib/action-keys.js")>()), activeGoals: async () => [] }));
 
 import type { AuthEnv } from "../../middleware/auth.js";
 import { insightsRoutes } from "../insights.js";

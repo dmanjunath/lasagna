@@ -11,7 +11,9 @@
  * model response returns null; the plan still creates with no strategy section.
  */
 
+import { rules } from "../lib/financial-rules.js";
 import { z } from "zod";
+import { jargonProblem } from "../lib/plain-words.js";
 import { llmGenerateObject, type LlmAnonContext } from "../lib/llm.js";
 import { buildAliasMap } from "../lib/pii-scrubber.js";
 import { getModel } from "../agent/index.js";
@@ -106,7 +108,7 @@ const SYSTEM_PROMPT = `You are a sharp fee-only financial planner writing the st
 
 Your job is to tell them the specific, non-obvious things a great advisor would -- NOT to restate the charts. Produce:
 1. situationHeadline: ONE or two sentences naming this person's binding constraint in plain language (e.g. an early-retirement cashflow bridge that the 4% rule does not address, or a tax-deferred-heavy portfolio facing an RMD tax wall). Make it specific to THEIR numbers.
-2. watchouts: the specific risks their figures reveal, each with a concrete number: the bridge gap and whether it is covered, sequence-of-returns risk in the first retirement years, the RMD tax wall at 73, ACA premium subsidy (MAGI) cliffs before Medicare, and concentration. Only include ones that apply.
+2. watchouts: the specific risks their figures reveal, each with a concrete number: the bridge gap and whether it is covered, sequence-of-returns risk in the first retirement years, the RMD tax wall at the RMD age in flags.rmd, ACA premium subsidy (MAGI) cliffs before Medicare, and concentration. Only include ones that apply.
 3. strategies: concrete, QUANTIFIED moves grounded in the schedule and flags. Prefer, when the data supports them: the specific drawdown sequence across their accounts; living on portfolio dividends plus taxable-lot liquidation up to the 0% long-term-cap-gains ceiling (cite the tax-free capacity figure); a Roth-conversion ladder in low-income early-retirement years; a 72(t)/SEPP if the bridge is short; a CoastFI hold (cite what the deferred plus Roth grows to); and selling real estate to fund the bridge (cite the equity). Each strategy cites a figure from the data; add a quantifiedImpact when you can.
 4. explore: 2 to 4 creative or less-conventional ideas tailored to their situation (e.g. geographic arbitrage to a no-income-tax state, a bond/TIPS ladder to cover the first years of sequence risk, a mega-backdoor Roth while still working, borrowing against assets instead of selling). These are directional: describe them QUALITATIVELY with NO dollar figures at all (sizing them precisely requires modeling the report does not do).
 
@@ -114,9 +116,9 @@ RULES:
 - Every dollar figure you cite MUST appear in the provided data (schedule rows, flags, tax capacities, accounts). Do NOT invent or compute new dollar totals. In explore items you may describe effects qualitatively without new numbers.
 - The schedule rows include the person's ACTUAL named accounts with per-account withdrawals and balances. When prescribing draws, name the specific account and the dollar amount from the data, not just the tax bucket. Use each account's name EXACTLY as it appears in the data. NEVER invent, embellish, or guess an institution or account name that is not in the data.
 - Ground everything in THIS person's data. If a strategy does not apply to their figures, omit it. Do not pad.
-- person.financialPath is the reader's OWN plan: the steps they are working through, in the order that was settled for them, with the number of the step they are on now at currentStep. That order stands, and they are looking at it. Never put those steps in a different sequence, and never call one of them next when their path has it behind another. When a strategy touches one of those steps, say where it sits on their path rather than restating the step.
-- Two lists sit off that path and neither is a step of theirs, so never number one, never call one next, and never propose one as a move. A step under notApplicable is one they took off their path themselves. A step under leftOut is one their plan does not include, and it carries the reason their plan gave. If a left-out step bears on something you are writing about, give that reason and say they can put the step back from their Personalized Financial Journey page.
+- person.financialPath is the reader's OWN journey: the 8 fixed stages everyone walks, in order, each with its figures and status, and currentStageKey, the stage they are on now. That order stands, and they are looking at it. Never put those stages in a different sequence, and never call one of them next when it sits behind the stage they are on. When a strategy touches one of those stages, say where it sits on their journey rather than restating it.
 - flags.coastFi.deferredPlusRothAt59 includes BOTH tax-deferred AND Roth. Roth accounts have NO RMDs. Any RMD statement must use flags.rmd (first age and amount) and the tax-deferred balance only, never the combined figure.
+- How long the money lasts is retirement.medianLastsToAge, from the same simulation as the success rate (null means it lasts through retirement.planThroughAge). Whenever you say how long the money lasts or when it runs out, use that age. Never read a different age off the schedule rows.
 - The bridge to penalty-free access ends at age 59 and a half; write it as 'age 59½' consistently. Its length is (59.5 minus the retirement age) years; state that duration correctly (retiring at 36 means a roughly 23 year bridge).
 - Accounts marked earmarked (529, custodial, UTMA) belong to someone else: never propose spending them and never count them as retirement funding.
 - Sanity-check your arithmetic: any timeline or dollar range you state must be consistent with the balances and flows in the data (e.g. do not claim a decades-long conversion ladder for a balance the data shows converting in a couple of years).
@@ -127,7 +129,7 @@ RULES:
 - Never write internal field identifiers (camelCase like taxFreeWithdrawal) in prose; use plain words.
 - A derived figure is allowed ONLY as a single stated rate times a figure in the data, computed correctly (e.g. 15% of the tax-free capacity). Anything else: describe it qualitatively, without a number.
 - When you compare two figures qualitatively (half, a third, a quarter), the fraction must match the actual numbers.
-- The schedule does not force RMD withdrawals; flags.rmd is an estimate of the first required amount at 73, not a modeled cashflow.
+- From flags.rmd.firstAge the schedule takes each year's required minimum distribution from the tax-deferred accounts (a row's requiredDistribution). It counts toward that year's spending and is taxed as ordinary income, and whatever it leaves after spending and tax is reinvested in taxable accounts. The rows' withdrawals, taxes and balances already include it. flags.rmd.firstAmount is the first year's distribution. Likewise, guaranteed income (Social Security, rent, pension) beyond a year's spending pays that year's tax and the rest is reinvested in taxable accounts, so never call that surplus unused or lost.
 - Real estate: name properties freely, but NEVER attach a dollar value, mortgage, or equity figure to an individual property (per-property figures are unreliable when mortgages are unlinked). The ONLY citable equity figures are the single netted total today and the schedule rows'/flags' equity at an age.
 - The taxable side is many accounts; write "taxable accounts" or "taxable balance", not "account".
 - If you write "the first N years", the endpoint age must be retirement age plus N minus 1.
@@ -156,8 +158,14 @@ RULES:
 - When citing calendar years, derive them from the retirement calendar year given in the TIMEPOINT REFERENCE; the first N retirement years begin in that year.
 - A TIMEPOINT REFERENCE with exact today vs at-retirement values is appended to the data; whenever you cite a balance or equity figure "today" or "at retirement/at age N", use the value from that reference or the row for that age.
 - Never write "as the schedule shows" about a figure the report does not display.
+- WRITING: every detail and quantifiedImpact is one or more whole sentences, and each ends with a period. Never write a fragment such as "Match is on $85,000 of annual income".
+- Whole dollars only, never cents. Round percentages to whole numbers (36%, not 36.48%). A rate from the data may keep one decimal (5.5%).
+- Each watchout and strategy makes its own point. Never say the same thing twice across watchouts and strategies.
+- monthlyPlan (when present) is what the reader's plan already funds each month, by account. Never advise starting, opening or beginning something it already funds (if it funds a Roth IRA, never say "start Roth contributions"). Build on it instead.
+- Age ranges: a span that runs up to an event at age N ends at N minus 1 (retiring at 65 with Social Security at 70 is age 65 to 69). Social Security starts at retirement.socialSecurity.claimAge, so cite that age for it.
 - Be specific and free of jargon you do not explain. Short paragraphs, full sentences, no bullet lists inside a field.
-- Do not use em dashes, en dashes, middots, or semicolons. Write complete sentences and write ranges as "X to Y".`;
+- Do not use em dashes, en dashes, middots, or semicolons. Write complete sentences and write ranges as "X to Y".
+- Write for someone who has never seen this app and reads each item on its own. Never write "stage", "step 4" or a plan key such as invest-rate. Name the specific account or thing, give its number, and say why it matters, in short everyday sentences. Explain a money term in a few words the first time: good "Move $20,000 a year into your Roth IRA, a retirement account you pay no tax on when you take money out", bad "Use Roth conversions to optimize the stage 6 bridge".`;
 
 // ---------------------------------------------------------------------------
 // Grounded-figure validation — the RECONCILIATION gate for prose.
@@ -200,9 +208,9 @@ export function extractDollarFigures(text: string): number[] {
 // being anywhere in the user's data (IRS contribution limits, gift/529 amounts,
 // standard deductions, the SS wage cap). The 401(k) limit and the standard
 // deductions come from tax-model.ts so this gate can't go stale independently.
-const EXTERNAL_CONSTANTS_2025 = [
+export const EXTERNAL_CONSTANTS_2025 = [
   7_000, 8_000, DEFERRED_401K_LIMIT, 31_000, 4_300, 8_550, 19_000, 38_000, 95_000, 190_000,
-  standardDeduction("single"), standardDeduction("married_joint"), 176_100, 126_700,
+  standardDeduction("single"), standardDeduction("married_joint"), rules().get("tax.ss_wage_base"), 126_700,
 ];
 
 /**
@@ -433,6 +441,92 @@ async function verifyItems(
   return failed;
 }
 
+// ---------------------------------------------------------------------------
+// Prose-quality gate: deterministic writing checks that ride the same
+// corrective retry and drop as the figure gate.
+// ---------------------------------------------------------------------------
+
+const SENTENCE_END_RE = /[.!?]["'”’)\]]*$/;
+// "$1,249.60" (cents), but not "$1.2M" or "$1.5 million".
+const CENTS_RE = /\$\s?\d[\d,]*\.\d+(?!\d)(?!\s*(?:million|billion|[mMkKbB])\b)/;
+const UNROUNDED_PCT_RE = /\b\d+\.\d{2,}\s?(?:%|percent)/i;
+
+/** Fields shown to the reader as sentences must be whole sentences, whole dollars and rounded percents. */
+export function writingViolations(field: string | undefined): string[] {
+  const text = (field ?? "").trim();
+  if (!text) return [];
+  const out: string[] = [];
+  if (!SENTENCE_END_RE.test(text)) out.push(`not a whole sentence ending in a period ("${text.slice(-40)}")`);
+  if (CENTS_RE.test(text)) out.push("a dollar figure with cents (use whole dollars)");
+  if (UNROUNDED_PCT_RE.test(text)) out.push("a percentage with two or more decimals (round the percent)");
+  const jargon = jargonProblem(text);
+  if (jargon) out.push(jargon);
+  return out;
+}
+
+const DUP_STOPWORDS = new Set(["your", "with", "from", "that", "this", "they", "have", "into", "each", "year", "years", "than", "more", "when", "before", "after", "about", "which", "their", "will", "would", "could", "keep", "them", "then", "there", "these", "those", "while", "over"]);
+function contentWords(text: string): Set<string> {
+  return new Set((text.toLowerCase().match(/[a-z0-9$][a-z0-9$,]{3,}/g) ?? []).filter((w) => !DUP_STOPWORDS.has(w)));
+}
+
+/** True when two items make the same point: the same title, or mostly the same words. */
+export function nearDuplicate(a: string, b: string, titleA: string, titleB: string): boolean {
+  if (titleA.trim().toLowerCase() === titleB.trim().toLowerCase()) return true;
+  const x = contentWords(a);
+  const y = contentWords(b);
+  if (x.size < 3 || y.size < 3) return false;
+  let shared = 0;
+  for (const w of x) if (y.has(w)) shared++;
+  return shared / (x.size + y.size - shared) >= 0.5;
+}
+
+// Account kinds a monthly plan can already fund, and how advice names them.
+const FUNDED_VEHICLES: { label: string; account: RegExp; prose: RegExp }[] = [
+  { label: "Roth", account: /\broth\b/i, prose: /\broth\b/i },
+  { label: "HSA", account: /\bhsa\b|health savings/i, prose: /\bhsa\b|health savings/i },
+  { label: "401(k)", account: /401\s?\(?k\)?|403\s?\(?b\)?/i, prose: /401\s?\(?k\)?|403\s?\(?b\)?/i },
+];
+const START_RE = /\b(?:start|starts|starting|begin|begins|beginning|open|opens|opening)\b/i;
+const CONTRIBUTE_RE = /contribut|\baccount\b|\bira\b|saving|\bfund/i;
+
+/** Advice to start contributing to an account kind the monthly plan already funds. */
+export function contradictsMonthlyPlan(text: string, monthlyPlan: CompactPlanGrounding["monthlyPlan"]): string[] {
+  const funded = FUNDED_VEHICLES.filter((v) => (monthlyPlan ?? []).some((a) => a.amountMonthly > 0 && v.account.test(a.account)));
+  if (funded.length === 0) return [];
+  const out: string[] = [];
+  for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+    if (!START_RE.test(sentence) || !CONTRIBUTE_RE.test(sentence) || /conver/i.test(sentence)) continue;
+    for (const v of funded) {
+      if (v.prose.test(sentence)) out.push(`advises starting ${v.label} contributions, which the monthly plan already funds`);
+    }
+  }
+  return out;
+}
+
+/** Age ranges that stop short of the event they run up to, and Social Security ages the schedule does not use. */
+export function ageViolations(text: string, ssClaimAge: number | null): string[] {
+  const out: string[] = [];
+  for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+    for (const m of sentence.matchAll(/\bages?\s+(\d{2})\s+(?:to|through)\s+(\d{2})\b/gi)) {
+      const from = Number(m[1]);
+      const to = Number(m[2]);
+      if (from > to) out.push(`age range ${from} to ${to} runs backwards`);
+      const rest = sentence.slice((m.index ?? 0) + m[0].length);
+      const event = rest.match(/\b(?:before|until)\b[^.!?]*?\bat\s+(?:age\s+)?(\d{2})\b/i);
+      if (event) {
+        const at = Number(event[1]);
+        if (to !== at - 1 && to !== at) out.push(`age range ${from} to ${to} should end at ${at - 1}, the year before the event at ${at}`);
+      }
+    }
+    if (ssClaimAge != null) {
+      for (const m of sentence.matchAll(/\b(?:before|until|when|once)\s+(?:your\s+)?Social Security\s+(?:starts\s+|begins\s+)?at\s+(?:age\s+)?(\d{2})\b/gi)) {
+        if (Number(m[1]) !== ssClaimAge) out.push(`Social Security starts at ${ssClaimAge} in the schedule, not ${m[1]}`);
+      }
+    }
+  }
+  return out;
+}
+
 /** Violations per output field; empty map = fully grounded. */
 function sectionViolations(
   obj: StrategyObject,
@@ -440,8 +534,13 @@ function sectionViolations(
   // Today's values only (snapshot/portfolio/person/drawdown — NOT schedule rows):
   // a figure cited "today" must come from here, or it's a mislabeled row value.
   allowedToday: Set<number>,
+  grounding: Pick<CompactPlanGrounding, "monthlyPlan" | "retirement">,
 ): Map<string, string[]> {
   const map = new Map<string, string[]>();
+  const ssClaimAge = grounding.retirement?.socialSecurity?.claimAge ?? null;
+  const add = (key: string, v: string[]) => {
+    if (v.length > 0) map.set(key, [...(map.get(key) ?? []), ...v]);
+  };
   const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.025 * b, 1);
   const check = (key: string, text: string | undefined) => {
     if (!text) return;
@@ -484,7 +583,8 @@ function sectionViolations(
       }
       if (!ok) v.push(`$${fig.toLocaleString()} cited as "today" but matches no today value`);
     }
-    if (v.length > 0) map.set(key, v);
+    v.push(...contradictsMonthlyPlan(text, grounding.monthlyPlan), ...ageViolations(text, ssClaimAge));
+    add(key, v);
   };
   check("situationHeadline", obj.situationHeadline);
   (obj.watchouts ?? []).forEach((w, i) => check(`watchouts[${i}]`, `${w.title} ${w.detail}`));
@@ -497,7 +597,23 @@ function sectionViolations(
     const text = `${e.title} ${e.detail}`;
     const v = textViolations(text, allowed);
     if (extractDollarFigures(text).length > 0) v.push("dollar figure in a directional idea");
-    if (v.length > 0) map.set(`explore[${i}]`, v);
+    add(`explore[${i}]`, [...v, ...writingViolations(e.detail)]);
+  });
+  // The reader sees these as sentences: whole sentences, whole dollars, rounded percents.
+  add("situationHeadline", writingViolations(obj.situationHeadline));
+  (obj.watchouts ?? []).forEach((w, i) => add(`watchouts[${i}]`, writingViolations(w.detail)));
+  (obj.strategies ?? []).forEach((s, i) =>
+    add(`strategies[${i}]`, [...writingViolations(s.detail), ...writingViolations(s.quantifiedImpact)]),
+  );
+  // Watchouts and strategies show as one list: a later item that repeats an
+  // earlier one is the violation, so the first stays.
+  const shown = [
+    ...(obj.watchouts ?? []).map((w, i) => ({ key: `watchouts[${i}]`, title: w.title ?? "", text: `${w.title} ${w.detail}` })),
+    ...(obj.strategies ?? []).map((s, i) => ({ key: `strategies[${i}]`, title: s.title ?? "", text: `${s.title} ${s.detail} ${s.quantifiedImpact ?? ""}` })),
+  ];
+  shown.forEach((b, j) => {
+    const a = shown.slice(0, j).find((x) => nearDuplicate(x.text, b.text, x.title, b.title));
+    if (a) add(b.key, [`repeats ${a.key} (each item must make its own point)`]);
   });
   return map;
 }
@@ -645,18 +761,18 @@ export async function buildStrategySection(
   // Grounded-figure gate: if the draft cites figures that exist nowhere in the
   // data (or internal identifiers), give the model ONE corrective pass with the
   // violations named, then drop anything still violating.
-  let violations = sectionViolations(object, allowed, allowedToday);
+  let violations = sectionViolations(object, allowed, allowedToday, grounding);
   if (violations.size > 0) {
     const detail = [...violations.entries()]
       .map(([k, v]) => `${k}: ${v.join(", ")}`)
       .join("; ");
     console.warn(`[strategy] ungrounded figures for plan ${grounding.planId}: ${detail}`);
     const corrected = await attempt(
-      `${basePrompt}\n\nIMPORTANT: your previous draft cited figures that appear NOWHERE in the data: ${detail}. Every dollar figure must be a figure from the data (or a single stated rate times one, computed correctly), and prose must never contain internal field identifiers. Rewrite the section fully grounded.`,
+      `${basePrompt}\n\nIMPORTANT: your previous draft broke these rules: ${detail}. Every dollar figure must be a figure from the data (or a single stated rate times one, computed correctly), prose must never contain internal field identifiers, and every field must follow the WRITING, age-range and monthlyPlan rules. Rewrite the section fully grounded.`,
     );
     if (corrected) {
       object = corrected;
-      violations = sectionViolations(object, allowed, allowedToday);
+      violations = sectionViolations(object, allowed, allowedToday, grounding);
     }
   }
 

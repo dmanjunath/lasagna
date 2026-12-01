@@ -280,12 +280,34 @@ function replaceWholeWord(text: string, needle: string, replacement: string): st
   );
 }
 
+// An account named only for its kind: optional plain modifiers, then a kind.
+const GENERIC_MODIFIER = "(?:my|our|joint|individual|personal|family|household|main|primary|everyday|online|high yield|high-yield|workplace|employer|home|rewards|cashback|basic|premium|standard)";
+const GENERIC_KIND =
+  "(?:roth ira|traditional ira|rollover ira|sep ira|simple ira|ira|roth 401\\(k\\)|401\\(k\\)|401k|403\\(b\\)|457\\(b\\)|hsa|health savings account|529 plan|529 college savings|college savings|brokerage|brokerage account|investment account|checking|checking account|savings|savings account|money market|money market account|cd|certificate of deposit|credit card|card|visa|mastercard|mortgage|mortgage loan|home loan|car loan|auto loan|student loan|personal loan|line of credit|heloc|loan)";
+const GENERIC_ACCOUNT_NAME = new RegExp(`^(?:${GENERIC_MODIFIER}\\s+)*${GENERIC_KIND}$`, "i");
+
+/**
+ * True when an account's name is only its kind ("Roth IRA", "Joint Checking",
+ * "CREDIT CARD"): it names no person, bank, place or number. Such a name is
+ * aliased only where a string IS the name (an account's own name field), never
+ * inside prose, where scrubbing it replaced the concept itself ("a Account 3").
+ */
+export function isGenericAccountName(name: string): boolean {
+  // Never a number: an all-digit entry is an account mask, stripped everywhere.
+  if (/^\d+$/.test(name.trim())) return false;
+  return GENERIC_ACCOUNT_NAME.test(name.trim().replace(/\s+/g, " "));
+}
+
 /**
  * Replace all PII occurrences in a string with their aliases.
  * Replaces longer names first to avoid partial matches.
  */
 function scrubString(text: string, map: AliasMap): string {
   if (map.forward.size === 0) return text;
+
+  // A whole value that is an account name, generic or not, is its alias.
+  const whole = map.forward.get(text.trim());
+  if (whole !== undefined && isGenericAccountName(text)) return whole;
 
   // Sort by length descending to replace longer matches first
   const sorted = [...map.forward.entries()].sort(
@@ -294,11 +316,66 @@ function scrubString(text: string, map: AliasMap): string {
 
   let result = text;
   for (const [real, alias] of sorted) {
-    if (real && result.includes(real)) {
+    // A generic name inside prose is the kind of account, not this one: left as written.
+    if (real && result.includes(real) && !(alias !== "" && isGenericAccountName(real))) {
       result = replaceWholeWord(result, real, alias);
     }
   }
   return result;
+}
+
+/**
+ * The map without its account-mask strips (all-digit keys, forward-only), for
+ * scrubbing free text the person wrote. A mask strip deletes every whole-word
+ * match, so a mask that reads "2028" or "4500" would delete a year or an amount
+ * from their words. Names, account names, goals, emails and addresses stay.
+ */
+export function withoutMasks(map: AliasMap): AliasMap {
+  return { forward: new Map([...map.forward].filter(([real]) => !/^\d+$/.test(real))), reverse: map.reverse };
+}
+
+const DATE_WORD_BEFORE =
+  /\b(in|by|from|until|till|to|before|after|since|around|during|of|early|late|mid|year|jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)\.?\s+$/i;
+const AMOUNT_AFTER = /^\s*(dollars|a month|per month|a year|per year|k\b|%)/i;
+
+/**
+ * Whether these digits, where they stand in the text, are a year in a date or
+ * an amount rather than an account number: after "$" or before "dollars", "a
+ * month" or "%" (an amount), or a year from 1900 to 2100 after a date word
+ * ("in", "by", a month) or before "-MM" (a date).
+ */
+function digitsReadAsDateOrAmount(text: string, at: number, digits: string): boolean {
+  const before = text.slice(Math.max(0, at - 24), at);
+  const after = text.slice(at + digits.length, at + digits.length + 16);
+  if (/\$\s?$/.test(before) || AMOUNT_AFTER.test(after)) return true;
+  const n = Number(digits);
+  if (digits.length !== 4 || n < 1900 || n > 2100) return false;
+  return DATE_WORD_BEFORE.test(before) || /^-\d{2}\b/.test(after);
+}
+
+/**
+ * Scrub a person's own words (a scenario they described, their feedback):
+ * names, accounts, emails and addresses as `scrub` does, and the account
+ * masks too, except where the same digits read as a year in a date or an
+ * amount ("a house in 2028", "$4500"). So a last 4 stays masked ("the card
+ * ending 2028") without deleting a year or an amount from what they wrote.
+ * Walks objects and arrays. Anything not a string is left as it is.
+ */
+export function scrubPersonWords<T>(value: T, map: AliasMap): T {
+  const names = withoutMasks(map);
+  const masks = [...map.forward].filter(([real]) => /^\d+$/.test(real)).sort((a, b) => b[0].length - a[0].length);
+  const one = (text: string): string => {
+    let out = String(scrub(text, names));
+    for (const [real, alias] of masks) {
+      out = out.replace(new RegExp(`(?<!\\w)${real}(?!\\w)`, "g"), (m, offset: number, whole: string) =>
+        digitsReadAsDateOrAmount(whole, offset, m) ? m : alias,
+      );
+    }
+    return out;
+  };
+  const walk = (v: unknown): unknown =>
+    typeof v === "string" ? one(v) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
+  return walk(value) as T;
 }
 
 /**

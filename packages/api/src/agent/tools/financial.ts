@@ -19,7 +19,7 @@ import { aggregatePortfolio } from "../../services/portfolio-aggregator.js";
 import { fetchAccountsWithBalances } from "../../lib/account-balances.js";
 import { computeAccountFacts, debtFactsFrom } from "../../lib/facts.js";
 import { buildGoalAccountMap, resolveGoalAmount } from "../../lib/goal-progress.js";
-import { resolveDebtAccounts, payoffStanding, payoffPlanForChat } from "../../lib/debt-accounts.js";
+import { resolveDebtAccounts, payoffStanding, payoffPlanForChat, needsRateReason } from "../../lib/debt-accounts.js";
 import { loadTaxonomy, UUID_RE } from "../../lib/taxonomy.js";
 
 /** Parse the account.metadata JSON blob (property details, loan terms, etc.). */
@@ -183,7 +183,7 @@ export function createFinancialTools(tenantId: string, userId: string) {
             countedInNetWorth: !a.excludeFromNetWorth,
             apr: resolved ? resolved.apr : aprMap.get(a.id) ? parseFloat(aprMap.get(a.id)!) : null,
             ...(resolved
-              ? payoffPlanForChat(payoffStanding(resolved))
+              ? payoffPlanForChat(payoffStanding(resolved), needsRateReason(resolved))
               : { payoffPlan: null, guidance: null }),
             details: parseMeta(a.metadata),
             property: a.propertyAccountId
@@ -205,7 +205,7 @@ export function createFinancialTools(tenantId: string, userId: string) {
           definitions: {
             totalDebt: "every credit card and loan counted in net worth, as a positive number (Home's Debt figure)",
             debtOnPayoffPlan:
-              "the part of totalDebt in the payoff plan (the Debt page's main figure). notInPlan is what it leaves out: cards that clear every month and cards with no rate on file",
+              "the part of totalDebt in the payoff plan (the Debt page's main figure). notInPlan is what it leaves out: clearsMonthly is cards that clear every month, noRate is cards with no rate on file, and unknownCarry is cards we could not tell carry a balance (these may have a rate on file, so never say their rate is missing). needsRate is noRate and unknownCarry together",
             countedInNetWorth: "false when the user marked the debt as not counted in net worth. It is in neither total",
           },
         };
@@ -214,25 +214,10 @@ export function createFinancialTools(tenantId: string, userId: string) {
 
     get_financial_path: tool({
       description:
-        "Get the user's financial path: the ordered steps of the plan they are actually walking, each with the figures computed for it (current, target, dollars a month flowing to it, projected finish date, the one thing to do), its status, and the number of the step they are on now (currentStep). This is the SAME path the Personalized Financial Journey page shows them, read as it stands. Use it for \"what should I do next\", \"what am I working on\", \"why is this before that\", and any question of priority or order, and answer FROM this order rather than reasoning up an order of your own. Steps the user has taken off their path come back under notApplicable, and are not for you to recommend. Steps their plan judged do not belong come back under leftOut with the reason it gave, and are not part of their sequence either. When `rebuildPending` is true the household has changed and the Personalized Financial Journey page has not settled the new order yet, so the step numbers are provisional. When the user has no path yet, `steps` is empty: say so, and do not invent one.",
+        "Get the user's financial journey: the 8 fixed stages everyone walks, in order (starter emergency fund, employer match, high-interest debt, full emergency fund, a savings and investing rate, investing a multiple of annual spending, low-interest debt, financial independence). Each stage has its title, subtitle, target and current figures (unit says dollars or percent), progress, status (done, current, upcoming, ongoing) and whether the user marked it done. currentStageKey is the stage they are on now. This is the SAME journey the Financial Journey page shows them. Use it for \"what should I do next\", \"what am I working on\" and any question of priority or order, and answer FROM this order rather than reasoning up one of your own. rateSource \"savings\" means the invest-rate stage is measured as take-home pay minus spending, because money moved into investments is not visible to us, so do not claim to know how much they invest. rateSource \"investments\" means it is measured as the percent of pay they told us goes into their workplace retirement plan plus take-home pay minus spending.",
       inputSchema: z.object({}),
-      // Reads the stored path and never generates one. A chat turn must not pay
-      // for a path generation, and must never reshuffle the plan behind the page
-      // the question was asked from. Marking a step done is the page's job too.
-      execute: async () => {
-        const path = await readStoredPath(tenantId, userId);
-        if (!path) {
-          return {
-            steps: [],
-            notApplicable: [],
-            leftOut: [],
-            currentStep: null,
-            rebuildPending: false,
-            note: "This user has no financial path yet. It is built for them on the Personalized Financial Journey page.",
-          };
-        }
-        return path;
-      },
+      // Reads the fixed journey. No model call, and nothing a chat turn could reshuffle.
+      execute: async () => readStoredPath(tenantId, userId),
     }),
 
     get_goals: tool({
@@ -382,7 +367,7 @@ export function createFinancialTools(tenantId: string, userId: string) {
 
     get_financial_profile: tool({
       description:
-        "Get the user's financial profile: annual income, filing status, age, state of residence, employment type, risk tolerance, target retirement age, employer 401(k) match %, number of dependents, HDHP and PSLF status. Use this for income, tax, and retirement-planning questions — income lives here, NOT in transactions (manual-entry users often have no income transactions).",
+        "Get the user's financial profile: annual income, filing status, age, state of residence, employment type, risk tolerance, target retirement age, employer 401(k) match %, the % of pay they put into their workplace plan, number of dependents, HDHP and PSLF status. Use this for income, tax, and retirement-planning questions — income lives here, NOT in transactions (manual-entry users often have no income transactions).",
       inputSchema: z.object({}),
       execute: async () => {
         // Resolve THIS user's personal fields merged with the household fields —
@@ -399,6 +384,7 @@ export function createFinancialTools(tenantId: string, userId: string) {
           resolved.riskTolerance === null &&
           resolved.retirementAge === null &&
           resolved.employerMatchPercent === null &&
+          resolved.hasWorkplacePlan === null &&
           resolved.dependentCount === null &&
           resolved.hasHDHP === null &&
           resolved.isPSLFEligible === null
@@ -415,7 +401,13 @@ export function createFinancialTools(tenantId: string, userId: string) {
             employmentType: resolved.employmentType,
             riskTolerance: resolved.riskTolerance,
             retirementAge: resolved.retirementAge,
+            hasWorkplacePlan: resolved.hasWorkplacePlan,
+            // The most the employer adds, percent of pay: employerMatchRatePct% of what they put in, up to employerMatchLimitPct% of pay.
             employerMatchPercent: resolved.employerMatchPercent,
+            employerMatchRatePct: resolved.employerMatchRatePct,
+            employerMatchLimitPct: resolved.employerMatchLimitPct,
+            employerMatchText: resolved.employerMatchText,
+            workplaceContributionPercent: resolved.workplaceContributionPercent,
             dependentCount: resolved.dependentCount,
             hasHDHP: resolved.hasHDHP,
             isPSLFEligible: resolved.isPSLFEligible,

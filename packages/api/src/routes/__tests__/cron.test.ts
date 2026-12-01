@@ -21,6 +21,10 @@ vi.mock("../../lib/cron.js", () => ({
   startCronJobs: vi.fn(),
 }));
 
+// The scenario worker's write, so no model call or DB write happens here.
+const runScenarioWrite = vi.fn(async (_job: unknown) => "ready" as const);
+vi.mock("../../lib/scenario-writer.js", () => ({ runScenarioWrite: (job: unknown) => runScenarioWrite(job) }));
+
 // db.js is imported transitively by server.ts routes; stub it so no live DB is
 // needed just to build the app.
 vi.mock("../../lib/db.js", () => ({ db: { query: {} } }));
@@ -171,5 +175,45 @@ describe("POST /cron/value-estimates", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ ok: true, succeeded: 0, failed: 0, recovered: 0 });
     expect(runMonthlyValueEstimates).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("POST /cron/scenario-write", () => {
+  const job = {
+    tenantId: "00000000-0000-4000-8000-0000000000a1",
+    userId: "00000000-0000-4000-8000-0000000000b1",
+    planId: "00000000-0000-4000-8000-0000000000c1",
+    version: 2,
+    startedAt: "2026-11-27T10:00:00.000Z",
+  };
+  const post = (body: unknown, secret = "s3cret-value") =>
+    app.request("/cron/scenario-write", {
+      method: "POST",
+      headers: { "X-Cron-Secret": secret, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("is behind the shared-secret guard", async () => {
+    process.env.CRON_SECRET = "s3cret-value";
+    expect((await post(job, "nope")).status).toBe(401);
+    delete process.env.CRON_SECRET;
+    expect((await post(job)).status).toBe(503);
+    expect(runScenarioWrite).not.toHaveBeenCalled();
+  });
+
+  it("answers 202 and runs the write before the body ends", async () => {
+    process.env.CRON_SECRET = "s3cret-value";
+    const res = await post(job);
+    expect(res.status).toBe(202);
+    expect(await res.text()).toBe("started\nready\n");
+    expect(runScenarioWrite).toHaveBeenCalledWith(job);
+  });
+
+  it("refuses a job that is not one", async () => {
+    process.env.CRON_SECRET = "s3cret-value";
+    expect((await post({ ...job, version: 0 })).status).toBe(400);
+    expect((await post({ ...job, planId: "x" })).status).toBe(400);
+    expect((await post({ ...job, startedAt: "yesterday" })).status).toBe(400);
+    expect(runScenarioWrite).not.toHaveBeenCalled();
   });
 });

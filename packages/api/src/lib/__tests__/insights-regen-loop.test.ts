@@ -55,7 +55,9 @@ vi.mock("../profile-resolver.js", () => ({
     age: null,
   }),
 }));
-vi.mock("../path-generator.js", () => ({ readPathSteps: async () => [] }));
+vi.mock("../journey-state.js", () => ({ readJourneyForTenant: async () => null, readFixedJourneyForTenant: async () => null }));
+vi.mock("../financial-plan-store.js", () => ({ readSystemPlan: async () => null }));
+vi.mock("../action-keys.js", async (orig) => ({ ...(await orig<typeof import("../action-keys.js")>()), activeGoals: async () => [] }));
 
 // ── A database that answers, without being one ──────────────────────────────
 

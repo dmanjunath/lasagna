@@ -85,6 +85,19 @@ export function isDebtPayment(txn: { amount: string; accountType?: string | null
   return (!!plaid?.primary && PAYMENT_PRIMARIES.has(plaid.primary)) || PAYMENT_WORDS.test(text);
 }
 
+/**
+ * The system category key the app assigns on its own, before any rule: a
+ * payment arriving on a card or loan is a transfer, anything else is Plaid's
+ * mapping. Sync and the remap script both use it, so a re-map never files a
+ * card payment back under Income.
+ */
+export function autoCategoryKey(
+  txn: { amount: string; accountType?: string | null; name: string; merchantName: string | null },
+  plaidCategory: { primary?: string; detailed?: string } | null | undefined,
+): string {
+  return isDebtPayment(txn, plaidCategory) ? "transfer" : mapCategory(plaidCategory);
+}
+
 // Plaid mapping first, then the tenant's rules (first match wins).
 // The taxonomy id is the sole category output; mapCategory still produces
 // systemKeys as the resolver's input. Null id is impossible for a seeded
@@ -95,7 +108,7 @@ export function categorize(
   txn: { name: string; merchantName: string | null; amount: string; accountId: string; accountType?: string | null },
   plaidCategory: { primary?: string; detailed?: string } | null | undefined,
 ): { categoryId: string; categorySource: "auto" | "rule" } {
-  const mappedKey = isDebtPayment(txn, plaidCategory) ? "transfer" : mapCategory(plaidCategory);
+  const mappedKey = autoCategoryKey(txn, plaidCategory);
   const mappedId = resolveCategoryId(taxonomy, mappedKey);
   const rule = firstMatchingRule(rules, { ...txn, categoryId: mappedId });
   const finalId = rule ? activeCategoryId(taxonomy, rule.setCategoryId) : mappedId;

@@ -1,17 +1,21 @@
 import { Hono } from "hono";
-import { readStoredSteps } from "./financial-path.js";
-import { journeyDebtExtra } from "../lib/debt-plan-extra.js";
-import { z } from "zod";
-import { eq, desc, and, accounts, balanceSnapshots, plaidItems, parsePropertyMetadata, accountTypeEnum } from "@lasagna/core";
+import { eq, desc, and, accounts, balanceSnapshots, plaidItems, parsePropertyMetadata } from "@lasagna/core";
 import { db } from "../lib/db.js";
 import { type AuthEnv } from "../middleware/auth.js";
-import { validatePropertyLink } from "../lib/account-links.js";
 import { fetchAccountsWithBalances } from "../lib/account-balances.js";
-import { resolveDebtAccounts, creditCardPaysInFull, payoffStanding, type DebtAccount } from "../lib/debt-accounts.js";
+import { resolveDebtAccounts, payoffStanding, needsRateReason, type DebtAccount } from "../lib/debt-accounts.js";
 import { computeAccountFacts, debtFactsFrom } from "../lib/facts.js";
+import { readSystemPlan } from "../lib/financial-plan-store.js";
+import { highInterestExtra } from "../lib/financial-plan.js";
 import { netWorthHistory, validTimeZone } from "../lib/net-worth-history.js";
 import { kickOffValueEstimate, advanceValueEstimate } from "../lib/value-estimate.js";
 import { pollRealEstateValue } from "../services/fetchRealEstateValues.js";
+import {
+  applyAccountPatch, applyLoanDetails, applyPropertyDetails, parseAccountPatch, parseLoanDetails, parsePropertyDetails,
+  refusalBody, NOT_A_PROPERTY_ERROR,
+} from "../lib/edits/accounts.js";
+
+import { rowSuggestions } from "./suggestions.js";
 
 export const accountRoutes = new Hono<AuthEnv>();
 
@@ -19,11 +23,12 @@ export const accountRoutes = new Hono<AuthEnv>();
 accountRoutes.get("/", async (c) => {
   const session = c.get("session");
 
-  const result = await db.query.accounts.findMany({
-    where: eq(accounts.tenantId, session.tenantId),
-  });
+  const [result, suggestions] = await Promise.all([
+    db.query.accounts.findMany({ where: eq(accounts.tenantId, session.tenantId) }),
+    rowSuggestions(session.tenantId, "accounts"),
+  ]);
 
-  return c.json({ accounts: result });
+  return c.json({ accounts: result.map((a) => ({ ...a, suggestion: suggestions.get(a.id) ?? null })) });
 });
 
 // Get latest balances for all accounts
@@ -41,6 +46,7 @@ accountRoutes.get("/balances", async (c) => {
     columns: { id: true, institutionId: true, institutionName: true },
   });
   const itemById = new Map(items.map((i) => [i.id, i]));
+  const suggestions = await rowSuggestions(session.tenantId, "accounts");
 
   const balances = await Promise.all(
     accts.map(async (acct) => {
@@ -68,6 +74,7 @@ accountRoutes.get("/balances", async (c) => {
         excludeTransactions: acct.excludeTransactions,
         invertBalance: acct.invertBalance,
         propertyAccountId: acct.propertyAccountId ?? null,
+        suggestion: suggestions.get(acct.id) ?? null,
       };
     }),
   );
@@ -87,13 +94,15 @@ accountRoutes.get("/net-worth/history", async (c) => {
 
 // Get debt details for all credit/loan accounts
 /**
- * Monthly interest across debts. A card paid in full each month accrues none:
- * its balance is this month's spending, cleared by the due date, so counting
- * interest on it overstates what the person actually pays.
+ * Monthly interest across debts in the payoff plan. A card paid in full each
+ * month accrues none: its balance is this month's spending, cleared by the due
+ * date, so counting interest on it overstates what the person actually pays. A
+ * card off the plan (no rate, or the check could not tell it carries a
+ * balance) is left out too: its interest would be a guess.
  */
 export function debtsMonthlyInterest(debts: DebtAccount[]): number {
   return debts.reduce((sum, d) => {
-    if (d.apr == null || creditCardPaysInFull(d)) return sum;
+    if (d.apr == null || payoffStanding(d) !== "payoff") return sum;
     return sum + d.balance * (d.apr / 100 / 12);
   }, 0);
 }
@@ -101,10 +110,14 @@ export function debtsMonthlyInterest(debts: DebtAccount[]): number {
 accountRoutes.get("/debts", async (c) => {
   const session = c.get("session");
 
-  const [debtAccounts, accountFacts, pathSteps] = await Promise.all([
+  const [debtAccounts, accountFacts, plan] = await Promise.all([
     resolveDebtAccounts(session.tenantId),
     computeAccountFacts(session.tenantId),
-    readStoredSteps(session.tenantId, session.userId).catch(() => []),
+    // A plan that cannot be read costs the page only the plan's suggestion.
+    readSystemPlan(session.tenantId).catch((e: unknown) => {
+      console.error(`[Debts] Could not read the plan for ${session.tenantId}:`, e instanceof Error ? e.message : e);
+      return null;
+    }),
   ]);
 
   const propertyRows = await db.query.accounts.findMany({
@@ -132,6 +145,10 @@ accountRoutes.get("/debts", async (c) => {
       // journey reads. "needs-rate" is a card with no rate and no payment
       // history: off the payoff plan until the user adds the rate.
       planRole,
+      // Why a needs-rate debt is off the plan: no rate on file, or the card
+      // check could not tell whether it carries a balance. Null on every other
+      // debt. Additive: older clients ignore it and read planRole as before.
+      needsRateReason: needsRateReason(d),
       // A card cleared in full each month. The balance is real and still owed, so
       // it stays on the page, but it is this month's spending rather than a debt
       // to pay down: no interest counted, no payoff framing.
@@ -139,6 +156,10 @@ accountRoutes.get("/debts", async (c) => {
       // The user's own designation (distinct from paidInFull, which is also true
       // when the bank's statement data says so). Drives the toggle's state.
       paidInFullMonthly: d.paidInFullMonthly,
+      // The user's own "I carry a balance on this card". With paidInFullMonthly,
+      // the card details form's two-way answer, so the form opens on it.
+      // Additive: older clients ignore it.
+      carriesBalanceByUser: d.carryByUser ?? false,
       liabilitySource: d.liabilitySource,
       liabilityLastSyncedAt: d.liabilityLastSyncedAt,
       lastUpdated: d.lastUpdated,
@@ -153,9 +174,10 @@ accountRoutes.get("/debts", async (c) => {
     // hero shows. Both from facts, so no page re-adds the balances.
     ...debtFactsFrom(accountFacts.netWorth.debt, debtAccounts),
     monthlyInterest: Math.round(monthlyInterest * 100) / 100,
-    // What the journey puts on its current debt above the minimum, so the
-    // page's payoff plan starts from the journey's plan. Null: no debt step.
-    suggestedExtra: journeyDebtExtra(pathSteps),
+    // What the system plan puts on high-interest debt above the minimums.
+    // Null with no plan, or a plan that puts nothing there: the page then
+    // seeds its own suggestion, as before.
+    suggestedExtra: plan ? highInterestExtra(plan) : null,
   });
 });
 
@@ -227,96 +249,10 @@ accountRoutes.patch("/:id/loan-details", async (c) => {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
-  const bodySchema = z.discriminatedUnion("type", [
-    z.object({
-      type: z.literal("mortgage"),
-      maturityDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      interestRatePercentage: z.number().min(0).max(100).optional(),
-      interestRateType: z.enum(["fixed", "variable"]).optional(),
-      originationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      originationPrincipal: z.number().min(0).optional(),
-      loanTermYears: z.number().int().min(1).max(50).optional(),
-      loanTerm: z.string().optional(),
-    }),
-    z.object({
-      type: z.literal("student_loan"),
-      expectedPayoffDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      interestRatePercentage: z.number().min(0).max(100).optional(),
-      minimumPaymentAmount: z.number().min(0).optional(),
-      originationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      loanTermYears: z.number().int().min(1).max(50).optional(),
-      repaymentPlanType: z.string().optional(),
-      nextPaymentDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-    }),
-    z.object({
-      type: z.literal("credit_card"),
-      minimumPaymentAmount: z.number().min(0).optional(),
-      nextPaymentDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      aprs: z
-        .array(
-          z.object({
-            aprType: z.string(),
-            aprPercentage: z.number().min(0).max(100),
-            balanceSubjectToApr: z.number().min(0).optional(),
-          }),
-        )
-        .optional(),
-    }),
-    z.object({
-      type: z.literal("other_loan"),
-      maturityDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      interestRatePercentage: z.number().min(0).max(100).optional(),
-      minimumPaymentAmount: z.number().min(0).optional(),
-      originationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      loanTermYears: z.number().int().min(1).max(50).optional(),
-    }),
-  ]);
+  const parsed = parseLoanDetails(raw);
+  if ("error" in parsed) return c.json(refusalBody(parsed), 400);
 
-  const parsed = bodySchema.safeParse(raw);
-  if (!parsed.success) {
-    return c.json({ error: "Invalid request", details: parsed.error.issues }, 400);
-  }
-
-  // Read existing metadata to preserve Plaid-synced fields not included in this update
-  let existingFields: Record<string, unknown> = {};
-  if (acct.metadata) {
-    try {
-      const existing = JSON.parse(acct.metadata);
-      if (existing && typeof existing === "object" && !Array.isArray(existing)) {
-        // Only carry forward fields from the same loan type to avoid type mismatch
-        if (existing.type === parsed.data.type) {
-          existingFields = existing;
-        }
-      }
-    } catch {
-      // malformed — start fresh
-    }
-  }
-
-  const metadata = {
-    ...existingFields,
-    ...parsed.data,
-    source: "manual" as const,
-    lastSyncedAt: new Date().toISOString(),
-  };
-
-  // Keep the `apr` column in sync with the edited rate so the chat tools
-  // (which read accounts.apr) and the Debt page (which reads metadata) agree.
-  let apr: string | undefined;
-  if (parsed.data.type === "credit_card") {
-    const purchase = parsed.data.aprs?.find((a) => a.aprType === "purchase_apr");
-    if (purchase) apr = String(purchase.aprPercentage);
-  } else if (parsed.data.interestRatePercentage !== undefined) {
-    apr = String(parsed.data.interestRatePercentage);
-  }
-
-  await db
-    .update(accounts)
-    .set({
-      metadata: JSON.stringify(metadata),
-      ...(apr !== undefined ? { apr } : {}),
-    })
-    .where(eq(accounts.id, accountId));
+  const metadata = await applyLoanDetails(acct, parsed.data);
 
   return c.json({ metadata });
 });
@@ -334,7 +270,7 @@ accountRoutes.patch("/:id/property-details", async (c) => {
     return c.json({ error: "Account not found" }, 404);
   }
   if (acct.type !== "real_estate") {
-    return c.json({ error: "Property details only apply to real_estate accounts" }, 400);
+    return c.json({ error: NOT_A_PROPERTY_ERROR }, 400);
   }
 
   let raw: unknown;
@@ -344,68 +280,11 @@ accountRoutes.patch("/:id/property-details", async (c) => {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
-  const bodySchema = z
-    .object({
-      address: z.string().max(300).nullable(),
-      placeId: z.string().max(300).nullable(),
-      lat: z.number().min(-90).max(90).nullable(),
-      lng: z.number().min(-180).max(180).nullable(),
-      monthlyRent: z.number().min(0).nullable(),
-      annualInsurance: z.number().min(0).nullable(),
-      annualMaintenance: z.number().min(0).nullable(),
-      // Value source: "market" re-enables the auto-estimate (clears any
-      // override); "own" persists the user's own value as the source of truth.
-      valueSource: z.enum(["market", "own"]),
-      // The user's own value, sent alongside valueSource === "own".
-      ownValue: z.number().min(0),
-    })
-    .partial();
+  const parsed = parsePropertyDetails(raw);
+  if ("error" in parsed) return c.json(refusalBody(parsed), 400);
 
-  const parsed = bodySchema.safeParse(raw);
-  if (!parsed.success) {
-    return c.json({ error: "Invalid request", details: parsed.error.issues }, 400);
-  }
-  if (Object.keys(parsed.data).length === 0) {
-    return c.json({ error: "No fields to update" }, 400);
-  }
-
-  let existing: Record<string, unknown> = {};
-  if (acct.metadata) {
-    try {
-      const p = JSON.parse(acct.metadata);
-      if (p && typeof p === "object" && !Array.isArray(p)) existing = p;
-    } catch {
-      // malformed — start fresh
-    }
-  }
-  const metadata: Record<string, unknown> = { ...existing };
-  // Only the persisted property fields go straight into metadata — valueSource /
-  // ownValue are control signals handled separately below.
-  const { valueSource, ownValue, ...fields } = parsed.data;
-  for (const [k, v] of Object.entries(fields)) {
-    if (v === null) delete metadata[k];
-    else metadata[k] = v;
-  }
-
-  // Value-source override handling. "own" pins the user's value; "market" clears
-  // the override so the auto-estimate resumes. We manage the valueEstimate blob
-  // here so the address re-kick below sees the right state.
-  const existingVe =
-    existing.valueEstimate && typeof existing.valueEstimate === "object"
-      ? (existing.valueEstimate as Record<string, unknown>)
-      : undefined;
-  const switchingToOwn = valueSource === "own";
-  const switchingToMarket = valueSource === "market";
-  if (switchingToOwn) {
-    // Persist the override flag so the auto-estimate never overwrites the value.
-    metadata.valueEstimate = { ...(existingVe ?? {}), override: true };
-  } else if (switchingToMarket) {
-    // Drop the override — a fresh estimate is (re)kicked below off the address.
-    delete metadata.valueEstimate;
-  }
-
-  const metaStr = Object.keys(metadata).length > 0 ? JSON.stringify(metadata) : null;
-  await db.update(accounts).set({ metadata: metaStr }).where(eq(accounts.id, accountId));
+  const { existing, metadata, metaStr, fields, ownValue, switchingToOwn, switchingToMarket } =
+    await applyPropertyDetails(acct, parsed.data);
 
   // "own" with a value → record it as the displayed balance (a manual snapshot),
   // same as a manual value update. The override flag above keeps the estimate
@@ -454,46 +333,13 @@ accountRoutes.patch("/:id", async (c) => {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
-  const bodySchema = z
-    .object({
-      // Rename sticks across syncs — sync only sets name on first insert.
-      name: z.string().trim().min(1).max(255),
-      type: z.enum(accountTypeEnum.enumValues),
-      subtype: z.string().max(100).nullable(),
-      excludeFromNetWorth: z.boolean(),
-      excludeTransactions: z.boolean(),
-      invertBalance: z.boolean(),
-      // The user's own "this card clears every month" designation.
-      paidInFullMonthly: z.boolean(),
-      propertyAccountId: z.string().uuid().nullable(),
-    })
-    .partial();
+  const parsed = await parseAccountPatch(session.tenantId, acct, raw);
+  if ("error" in parsed) return c.json(refusalBody(parsed), 400);
+  const { changes } = parsed;
+  // `carriesBalance: false` on a card with no answer of theirs changes nothing.
+  if (Object.keys(changes).length === 0) return c.json({ ok: true, account: acct });
 
-  const parsed = bodySchema.safeParse(raw);
-  if (!parsed.success) {
-    return c.json({ error: "Invalid request", details: parsed.error.issues }, 400);
-  }
-  if (Object.keys(parsed.data).length === 0) {
-    return c.json({ error: "No fields to update" }, 400);
-  }
-
-  if ("propertyAccountId" in parsed.data) {
-    const targetId = parsed.data.propertyAccountId;
-    const target =
-      targetId == null
-        ? null
-        : await db.query.accounts.findFirst({
-            where: and(eq(accounts.id, targetId), eq(accounts.tenantId, session.tenantId)),
-          });
-    const linkError = validatePropertyLink(acct, target);
-    if (linkError) return c.json({ error: linkError }, 400);
-  }
-
-  const [updated] = await db
-    .update(accounts)
-    .set(parsed.data)
-    .where(eq(accounts.id, accountId))
-    .returning();
+  const updated = await applyAccountPatch(accountId, changes);
 
   return c.json({ ok: true, account: updated });
 });

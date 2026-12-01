@@ -1,30 +1,22 @@
 /**
- * The two brakes on plan regeneration, which is the most expensive thing this
+ * The brake on plan regeneration, which is the most expensive thing this
  * product does: a full strategy section, including two frontier-tier
  * verification calls, plus the whole deterministic engine underneath it.
  *
- *  1. A BUDGET of two attempts per tenant per rolling 24 hours, counted in
- *     Postgres so it survives a restart and holds across instances.
- *  2. An IN-FLIGHT claim per plan, so two overlapping requests for the same
- *     plan do the work once instead of twice.
+ * A BUDGET of two attempts per tenant per rolling 24 hours, counted in
+ * Postgres so it survives a restart and holds across instances.
  *
- * Both are claimed by the callers that reach the generation path, before the
+ * It is claimed by the callers that reach the generation path, before the
  * work starts, rather than inside the generators. The caller is the only place
- * that knows how to answer a refusal: an HTTP route returns a status, and the
- * chat tool returns a sentence for the model to relay.
+ * that knows how to answer a refusal: an HTTP route returns a status.
  */
 
 import {
   and,
   eq,
   gte,
-  lte,
-  ne,
-  or,
-  isNull,
   desc,
   sql,
-  financialPlans,
   planRegenerationAttempts,
 } from "@lasagna/core";
 import { db } from "./db.js";
@@ -39,13 +31,6 @@ export const PLAN_REGEN_LIMIT = 2;
 export const PLAN_REGEN_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
- * How long an in-flight structured regeneration may run before a later request
- * treats it as dead. Mirrors FREEFORM_STALE_MS on the freeform side: without it
- * a process that dies mid-run would lock the plan behind the guard forever.
- */
-export const STRUCTURED_RUN_STALE_MS = 25 * 60 * 1000;
-
-/**
  * Every caller that reaches the expensive generation path. Recorded on the
  * attempt row so an operator can see what spent a locked-out tenant's budget.
  */
@@ -55,7 +40,19 @@ export type PlanRegenSource =
   | "chat-assumptions"
   | "freeform-create"
   | "freeform-feedback"
-  | "freeform-regenerate";
+  | "freeform-regenerate"
+  // Financial scenario writes (spec §12, routes/scenarios.ts).
+  | "scenario-create"
+  | "scenario-fork"
+  | "scenario-feedback"
+  | "scenario-retry";
+
+const SCENARIO_SOURCES: ReadonlySet<PlanRegenSource> = new Set([
+  "scenario-create",
+  "scenario-fork",
+  "scenario-feedback",
+  "scenario-retry",
+]);
 
 export interface PlanRegenDenial {
   /** What the user is shown. */
@@ -82,12 +79,37 @@ function formatRetryAt(at: Date): string {
  * spent an attempt (otherwise being locked out by two failures looks like the
  * product losing their money), and a real time rather than "later".
  */
-function denialMessage(retryAt: Date): string {
+function denialMessage(source: PlanRegenSource, retryAt: Date): string {
+  if (SCENARIO_SOURCES.has(source)) return scenarioDenialMessage();
   return (
     `Your household can build or update a plan twice every 24 hours, and both attempts have been used. ` +
     `A failed attempt still counts, because the work runs either way. ` +
     `You can try again after ${formatRetryAt(retryAt)} UTC.`
   );
+}
+
+/**
+ * What a scenario write's refusal reads. The rule, and that a failed write
+ * spent one. The time is the client's to say, in the viewer's own time zone,
+ * from `retryAfter` (web and iOS lib/scenarios.ts limitLine), because the
+ * server does not know the viewer's zone and UTC read as a wrong time. The
+ * old plan routes keep their sentence until the scenario pages replace them.
+ */
+function scenarioDenialMessage(): string {
+  return "Your household can write scenarios twice every 24 hours, and both have been used. A write that fails still counts.";
+}
+
+/** When this household can write again, or null when it can now. Reads only, never spends. */
+export async function readNextWriteAt(tenantId: string): Promise<string | null> {
+  const windowStart = new Date(Date.now() - PLAN_REGEN_WINDOW_MS);
+  const recent = await db
+    .select({ createdAt: planRegenerationAttempts.createdAt })
+    .from(planRegenerationAttempts)
+    .where(and(eq(planRegenerationAttempts.tenantId, tenantId), gte(planRegenerationAttempts.createdAt, windowStart)))
+    .orderBy(desc(planRegenerationAttempts.createdAt))
+    .limit(PLAN_REGEN_LIMIT);
+  if (recent.length < PLAN_REGEN_LIMIT) return null;
+  return new Date(new Date(recent[recent.length - 1]!.createdAt).getTime() + PLAN_REGEN_WINDOW_MS).toISOString();
 }
 
 /**
@@ -141,65 +163,9 @@ export async function claimPlanRegeneration(
     const oldestHeld = recent[recent.length - 1]!.createdAt;
     const retryAt = new Date(new Date(oldestHeld).getTime() + PLAN_REGEN_WINDOW_MS);
     return {
-      error: denialMessage(retryAt),
+      error: denialMessage(source, retryAt),
       code: "rate_limited" as const,
       retryAfter: retryAt.toISOString(),
     };
   });
-}
-
-/**
- * Take the in-flight claim on a structured plan, returning false when another
- * run already holds it.
- *
- * One conditional UPDATE, so two concurrent requests cannot both win: Postgres
- * serializes the row write, and the loser's WHERE no longer matches. A claim
- * older than STRUCTURED_RUN_STALE_MS is treated as dead and taken over, which
- * is what keeps a process death from locking the plan out permanently.
- */
-export async function beginStructuredRun(
-  tenantId: string,
-  userId: string,
-  planId: string,
-): Promise<boolean> {
-  const staleBefore = new Date(Date.now() - STRUCTURED_RUN_STALE_MS);
-  const claimed = await db
-    .update(financialPlans)
-    .set({ regenStartedAt: new Date() })
-    .where(
-      and(
-        eq(financialPlans.id, planId),
-        eq(financialPlans.tenantId, tenantId),
-        eq(financialPlans.userId, userId),
-        ne(financialPlans.status, "archived"),
-        or(
-          isNull(financialPlans.regenStartedAt),
-          lte(financialPlans.regenStartedAt, staleBefore),
-        ),
-      ),
-    )
-    .returning({ id: financialPlans.id });
-  return claimed.length > 0;
-}
-
-/**
- * Release the in-flight claim. Call it in a `finally`: a run that throws still
- * has to hand the plan back, or the next request waits out the staleness window
- * for nothing.
- */
-export async function endStructuredRun(
-  tenantId: string,
-  userId: string,
-  planId: string,
-): Promise<void> {
-  await db
-    .update(financialPlans)
-    .set({ regenStartedAt: null })
-    .where(
-      and(
-        eq(financialPlans.id, planId),
-        eq(financialPlans.tenantId, tenantId),
-        eq(financialPlans.userId, userId),
-      ),
-    );
 }

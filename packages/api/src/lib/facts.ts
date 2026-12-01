@@ -1,5 +1,5 @@
-import { fetchAccountsWithBalances, netWorthContribution, LIABILITY_TYPES } from "./account-balances.js";
-import { payoffStanding, type DebtAccount } from "./debt-accounts.js";
+import { fetchAccountsWithBalances, netWorthContribution, LIABILITY_TYPES, type AccountWithBalance } from "./account-balances.js";
+import { payoffStanding, needsRateReason, type DebtAccount } from "./debt-accounts.js";
 import { computeCashFlow, lastFullMonthWindow } from "./cash-flow.js";
 import { verdictFor, type ReadinessVerdict } from "@lasagna/core/retirement-verdict";
 import { resolveSimInputs } from "../services/resolve-sim-inputs.js";
@@ -31,8 +31,8 @@ import { runRetirementSim } from "../services/retirement-sim.js";
  *   Excludes not-counted accounts. Read by Home (Debt figure, as
  *   `netWorth.debt`), `/api/accounts/debts` and chat `get_debts`.
  * - debtOnPayoffPlan: the part of totalDebt a payoff plan works on. Excludes
- *   cards that clear every month and cards with no rate (listed under
- *   `notInPlan`). Read by /debt (hero, via `/api/accounts/debts`) and chat
+ *   cards that clear every month, cards with no rate and cards the check
+ *   could not tell carry a balance (listed under `notInPlan`). Read by /debt (hero, via `/api/accounts/debts`) and chat
  *   `get_debts`.
  * - monthlyNetFlow: income minus spending for the last full calendar month.
  *   Excludes transfers, refunds as income, excluded transactions and accounts
@@ -104,9 +104,15 @@ const TYPE_KEY: Record<string, keyof NetWorthFact["byType"]> = {
   loan: "loans",
 };
 
-/** Account count and net worth, from the same rows the net worth chart sums. */
-export async function computeAccountFacts(tenantId: string): Promise<AccountFacts> {
-  const accts = await fetchAccountsWithBalances(tenantId);
+/**
+ * Account count and net worth, from the same rows the net worth chart sums.
+ * A caller that already loaded those rows passes them, so they are read once.
+ */
+export async function computeAccountFacts(
+  tenantId: string,
+  loaded?: AccountWithBalance[],
+): Promise<AccountFacts> {
+  const accts = loaded ?? (await fetchAccountsWithBalances(tenantId));
   const zero = (): TypeTotal => ({ total: 0, count: 0 });
   const byType: NetWorthFact["byType"] = {
     cash: zero(),
@@ -159,14 +165,21 @@ export interface DebtFacts {
    * The part of `totalDebt` a payoff plan works on, the /debt hero. It is
    * narrower because two kinds of card are owed but have nothing to pay down
    * (`payoffStanding`): a card that clears every month costs no interest, and
-   * a card with no rate and no payment history cannot be ranked until the user
-   * adds its rate. `amount + notInPlan.amount === totalDebt`.
+   * a needs-rate card cannot be ranked. `amount + notInPlan.amount === totalDebt`.
    */
   debtOnPayoffPlan: {
     amount: number;
     notInPlan: DebtAmount & {
       clearsMonthly: DebtAmount;
+      /** Every needs-rate card: `noRate` plus `unknownCarry`. Kept for older clients. */
       needsRate: DebtAmount;
+      /** Needs-rate because no rate is on file (`needsRateReason` "no-rate"). */
+      noRate: DebtAmount;
+      /**
+       * Needs-rate because the card check could not tell whether it carries a
+       * balance (`needsRateReason` "unknown-carry"). It may have a rate on file.
+       */
+      unknownCarry: DebtAmount;
     };
   };
 }
@@ -183,13 +196,21 @@ export function debtFactsFrom(netWorthDebt: number, debts: DebtAccount[]): DebtF
   const onPlan: DebtAmount = { amount: 0, count: 0 };
   const clearsMonthly: DebtAmount = { amount: 0, count: 0 };
   const needsRate: DebtAmount = { amount: 0, count: 0 };
+  const noRate: DebtAmount = { amount: 0, count: 0 };
+  const unknownCarry: DebtAmount = { amount: 0, count: 0 };
   const bucket = { payoff: onPlan, "clears-monthly": clearsMonthly, "needs-rate": needsRate };
   for (const d of debts) {
     const b = bucket[payoffStanding(d)];
     b.amount += d.balance;
     b.count++;
+    const reason = needsRateReason(d);
+    if (reason) {
+      const r = reason === "unknown-carry" ? unknownCarry : noRate;
+      r.amount += d.balance;
+      r.count++;
+    }
   }
-  for (const b of [onPlan, clearsMonthly, needsRate]) b.amount = cents(b.amount);
+  for (const b of [onPlan, clearsMonthly, needsRate, noRate, unknownCarry]) b.amount = cents(b.amount);
   return {
     totalDebt: cents(netWorthDebt),
     debtOnPayoffPlan: {
@@ -199,6 +220,8 @@ export function debtFactsFrom(netWorthDebt: number, debts: DebtAccount[]): DebtF
         count: clearsMonthly.count + needsRate.count,
         clearsMonthly,
         needsRate,
+        noRate,
+        unknownCarry,
       },
     },
   };

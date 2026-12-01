@@ -91,6 +91,23 @@ describe("LLM boundary — no raw user data reaches a model", () => {
     ).toEqual([]);
   });
 
+  // Development only: the plan eval harness calls the developer's Claude Code
+  // CLI. Only lib/dev/claude-cli.ts starts a process, and only lib/llm.ts calls
+  // it (llmClaudeCli, which scrubs like the calls above), so this path cannot
+  // bypass the boundary either.
+  it("only lib/llm.ts calls the Claude Code CLI, and only lib/dev/claude-cli.ts starts it", () => {
+    const callers: string[] = [];
+    const spawners: string[] = [];
+    for (const f of files) {
+      const rel = relative(SRC, f);
+      const text = readFileSync(f, "utf8");
+      if (/\brunClaudeCli\b/.test(text) && rel !== "lib/llm.ts" && rel !== "lib/dev/claude-cli.ts") callers.push(rel);
+      if (/["']node:child_process["']|["']child_process["']/.test(text) && /claude/i.test(text) && rel !== "lib/dev/claude-cli.ts") spawners.push(rel);
+    }
+    expect(callers, `Call the CLI through lib/llm.ts llmClaudeCli: ${callers.join(", ")}`).toEqual([]);
+    expect(spawners, `Only lib/dev/claude-cli.ts may start the Claude Code CLI: ${spawners.join(", ")}`).toEqual([]);
+  });
+
   it("the sanctioned caller actually anonymizes", () => {
     const llm = readFileSync(join(SRC, "lib/llm.ts"), "utf8");
     for (const required of ["buildAliasMap", "scrub", "descrub"]) {

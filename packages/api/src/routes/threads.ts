@@ -194,6 +194,7 @@ threadsRouter.post("/", async (c) => {
           eq(financialPlans.id, body.financialPlanId),
           eq(financialPlans.tenantId, tenantId),
           eq(financialPlans.userId, userId),
+          eq(financialPlans.kind, "retirement"),
           ne(financialPlans.status, "archived")
         )
       );

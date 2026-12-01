@@ -1,10 +1,11 @@
 import { Hono } from "hono";
-import { eq, desc, inArray, and, sql, holdings, securities, accounts, balanceSnapshots } from "@lasagna/core";
+import { eq, desc, inArray, and, sql, holdings, securities, accounts, balanceSnapshots, coerceAssetClass } from "@lasagna/core";
 import { db } from "../lib/db.js";
 import { type AuthEnv } from "../middleware/auth.js";
 import { aggregatePortfolio, extractAllocation, extractClassReturns, symbolAccountBreakdown, CATEGORY_RETURNS, type HoldingInput } from "../services/portfolio-aggregator.js";
 import { ASSET_CLASSES } from "../services/market-assumptions.js";
 import { loadSecurityClassifications } from "../lib/security-classifier.js";
+import { applyHoldingClass, parseAssetClass, readHoldingClasses } from "../lib/edits/holdings.js";
 
 export const portfolioRoutes = new Hono<AuthEnv>();
 
@@ -67,7 +68,10 @@ export async function getHoldingsInput(tenantId: string): Promise<HoldingInput[]
       const acct = accountsMap.get(h.accountId);
       if (acct?.excludeFromNetWorth) continue;
       if (sec && acct) {
+        const set = coerceAssetClass(h.assetClass);
         holdingsInput.push({
+          id: h.id,
+          ...(set ? { assetClassSet: set } : {}),
           ticker: sec.tickerSymbol || 'UNKNOWN',
           value: parseFloat(h.institutionValue || '0'),
           shares: parseFloat(h.quantity || '0'),
@@ -262,4 +266,20 @@ portfolioRoutes.get("/allocation", async (c) => {
     allocation,
     totalValue: composition.totalValue,
   });
+});
+
+// The asset class the household sets on one position (holdings.asset_class),
+// or null to go back to the app's own. The same code a suggestion's Yes uses
+// (lib/edits/registry.ts holding.assetClass).
+portfolioRoutes.patch("/holdings/:id", async (c) => {
+  const session = c.get("session");
+  const body = await c.req.json().catch(() => null) as { assetClass?: unknown } | null;
+  if (!body || !("assetClass" in body)) return c.json({ error: "Send assetClass" }, 400);
+  const parsed = parseAssetClass(body.assetClass);
+  if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+  const id = c.req.param("id");
+  const found = await readHoldingClasses(session.tenantId, [id]);
+  if (!found.has(id)) return c.json({ error: "Holding not found" }, 404);
+  await applyHoldingClass(session.tenantId, [id], parsed.ok);
+  return c.json({ ok: true, assetClass: parsed.ok });
 });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { llmGenerateObject } from "./llm.js";
-import { actionExpiry } from "./action-ttl.js";
+import { actionExpiry, doneActionsSince } from "./action-ttl.js";
 import { getModel } from "../agent/index.js";
 import { isTenantDisabled } from "./billing.js";
 import { db } from "./db.js";
@@ -24,6 +24,7 @@ import {
   and,
   desc,
   sql,
+  inArray,
   notInArray,
 } from "@lasagna/core";
 import {
@@ -32,32 +33,59 @@ import {
 } from "./account-balances.js";
 import { buildGoalAccountMap, resolveGoalAmount } from "./goal-progress.js";
 import { buildPathReadiness } from "../services/retirement-readiness.js";
-import { statementPaidInFull } from "./debt-accounts.js";
+import { asCarryStatus, debtBehaviour, isUserCarry, type CardFacts } from "./debt-accounts.js";
+
+/** The fields of this engine's account row that the card rules read. */
+type EngineCardRow = {
+  type: string;
+  metadata: Record<string, unknown> | null;
+  paidInFullMonthly?: boolean;
+  carryStatus?: string | null;
+  carryReason?: string | null;
+};
+
+/** This engine's account row, as the shared behaviour rule reads it. */
+function cardFacts(a: EngineCardRow): CardFacts {
+  const meta = a.metadata ?? {};
+  return {
+    type: a.type,
+    paidInFullMonthly: a.paidInFullMonthly ?? false,
+    lastStatementBalance: typeof meta.lastStatementBalance === "number" ? meta.lastStatementBalance : null,
+    lastPaymentAmount: typeof meta.lastPaymentAmount === "number" ? meta.lastPaymentAmount : null,
+    carryStatus: asCarryStatus(a.carryStatus),
+    carryByUser: a.type === "credit" && isUserCarry(a.carryStatus, a.carryReason),
+  };
+}
 
 /**
  * Whether this account is a credit card cleared in full each month. Such a card
  * is this month's spending, not a debt, so it is left out of the debt trajectory
- * the model reasons over — nothing may recommend paying off a balance the person
- * already clears. Reads the transactor signal off the account's own metadata and
- * applies the same rule the path uses. See `creditCardPaysInFull`.
+ * the model reasons over. Reads through `debtBehaviour`, the rule every surface
+ * uses, so the user flag, the statement fields and the card check rank the same
+ * here as on the journey and /debt.
  */
-export function debtAccountPaidInFull(a: {
-  type: string;
-  metadata: Record<string, unknown> | null;
-  paidInFullMonthly?: boolean;
-}): boolean {
-  if (a.type !== "credit") return false;
-  if (a.paidInFullMonthly) return true;
-  const meta = a.metadata ?? {};
-  const stmt = typeof meta.lastStatementBalance === "number" ? meta.lastStatementBalance : null;
-  const paid = typeof meta.lastPaymentAmount === "number" ? meta.lastPaymentAmount : null;
-  return statementPaidInFull(stmt, paid);
+export function debtAccountPaidInFull(a: EngineCardRow): boolean {
+  return debtBehaviour(cardFacts(a)) === "clears-monthly";
 }
-import { readPathSteps } from "./path-generator.js";
+
+/**
+ * A card the check looked at and could not call. Off every payoff plan
+ * (`payoffStanding` says needs-rate), so it is not handed to the model as debt.
+ */
+export function debtAccountCarryNotSure(a: EngineCardRow): boolean {
+  const facts = cardFacts(a);
+  return facts.carryStatus === "not-sure" && debtBehaviour(facts) === "unknown-behaviour";
+}
+import { readFixedJourneyForTenant } from "./journey-state.js";
+import { INVEST_RATE_ENOUGH, STAGE_BASE_TITLES, STAGE_KEYS, type JourneyView } from "./journey-stages.js";
+import { GOAL_PREFIX, actionKeyOrNull, activeGoals, isActionKey, unlockedActionGoals } from "./action-keys.js";
+import { readActionSeeds } from "./plan-inputs.js";
+import type { ActionSeed } from "./action-seeds.js";
 import {
   readHouseholdProfile,
   readOwnerPersonalProfile,
   resolveProfile,
+  type ResolvedProfile,
 } from "./profile-resolver.js";
 
 interface FinancialSnapshot {
@@ -83,7 +111,12 @@ interface FinancialSnapshot {
     stateOfResidence: string | null;
     riskTolerance: string | null;
     retirementAge: number | null;
-    employerMatchPercent: number | null;
+    /** The most the employer adds, percent of pay (rate x limit / 100). Null while unknown. */
+    maxEmployerMatchPercent: number | null;
+    employerMatchRatePct: number | null;
+    employerMatchLimitPct: number | null;
+    hasWorkplacePlan: boolean | null;
+    workplaceContributionPercent: number | null;
     age: number | null;
   } | null;
   summary: {
@@ -158,6 +191,8 @@ interface GeneratedInsight {
   pathStepKey?: string;
   /** The id of an action already on the list that this one carries on. */
   continuesId?: string;
+  /** The id of the plan's seed this action is written for (planSeedsBlock). */
+  seed?: string;
   /** True when the action is about a spending category running over its usual month. */
   overspend?: boolean;
 }
@@ -199,6 +234,7 @@ const insightsPayloadSchema = z.object({
       chatPrompt: z.string().optional(),
       pathStepKey: z.string().optional(),
       continuesId: z.string().optional(),
+      seed: z.string().optional(),
       overspend: z.boolean().optional(),
     }),
   ),
@@ -276,6 +312,9 @@ async function gatherFinancialData(
       // which many cards never report, and a card the person clears monthly
       // went to the model as debt to pay off.
       paidInFullMonthly: accounts.paidInFullMonthly,
+      // The daily card check's answer, read through the same rule as above.
+      carryStatus: accounts.carryStatus,
+      carryReason: accounts.carryReason,
     })
     .from(accounts)
     .where(eq(accounts.tenantId, tenantId));
@@ -326,6 +365,8 @@ async function gatherFinancialData(
         excludeFromNetWorth: a.excludeFromNetWorth,
         invertBalance: a.invertBalance,
         paidInFullMonthly: a.paidInFullMonthly,
+        carryStatus: a.carryStatus,
+        carryReason: a.carryReason,
       };
     })
   );
@@ -353,15 +394,7 @@ async function gatherFinancialData(
 
   let profile: FinancialSnapshot["profile"] = null;
   if (householdRow || ownerPersonal) {
-    profile = {
-      annualIncome: resolvedOwner.annualIncome,
-      filingStatus: resolvedOwner.filingStatus,
-      stateOfResidence: resolvedOwner.stateOfResidence,
-      riskTolerance: resolvedOwner.riskTolerance,
-      retirementAge: resolvedOwner.retirementAge,
-      employerMatchPercent: resolvedOwner.employerMatchPercent,
-      age: resolvedOwner.age,
-    };
+    profile = snapshotProfile(resolvedOwner);
   }
 
   // Summary totals
@@ -710,7 +743,9 @@ async function gatherFinancialData(
       (a.type === "credit" || a.type === "loan") &&
       // A card paid in full each month is this month's spending, not a debt to
       // recommend paying off. Keep it out of what the model reasons over.
-      !debtAccountPaidInFull(a)
+      !debtAccountPaidInFull(a) &&
+      // A card the check could not call is off every plan, so it is not debt here either.
+      !debtAccountCarryNotSure(a)
   );
 
   // Named so the model can steer AROUND them: these clear every month and must
@@ -833,7 +868,24 @@ async function gatherFinancialData(
   };
 }
 
-const INSIGHTS_PROMPT = `You are Lasagna's financial insights engine. Analyze the user's complete financial data and surface the most actionable, most urgent insights first. Quality over quantity: there is no minimum — do not pad with weak observations.
+/** The owner's profile as the actions model sees it. */
+export function snapshotProfile(r: ResolvedProfile): NonNullable<FinancialSnapshot["profile"]> {
+  return {
+    annualIncome: r.annualIncome,
+    filingStatus: r.filingStatus,
+    stateOfResidence: r.stateOfResidence,
+    riskTolerance: r.riskTolerance,
+    retirementAge: r.retirementAge,
+    maxEmployerMatchPercent: r.employerMatchPercent,
+    employerMatchRatePct: r.employerMatchRatePct ?? null,
+    employerMatchLimitPct: r.employerMatchLimitPct ?? null,
+    hasWorkplacePlan: r.hasWorkplacePlan ?? null,
+    workplaceContributionPercent: r.workplaceContributionPercent ?? null,
+    age: r.age,
+  };
+}
+
+export const INSIGHTS_PROMPT = `You are Lasagna's financial insights engine. Analyze the user's complete financial data and surface the most actionable, most urgent insights first. Quality over quantity: there is no minimum — do not pad with weak observations.
 
 CRITICAL RULES:
 1. Every insight MUST include at least one specific dollar amount or percentage from the actual data
@@ -853,15 +905,14 @@ CRITICAL RULES:
 15. If an insight is a positive trend, a healthy metric, or an on-track status with no move to make (a spending category dropped, a ratio is healthy, a goal is on pace), either give it a concrete next move (e.g. "Redirect the $158 grocery drop into savings") or do NOT emit it. The Actions list is for actions, not congratulations or observations.
 16. NEVER state or estimate a dollar or percentage amount of TAX that an action would save, avoid, defer, refund, or reduce. No "saves $2,040 in taxes", no "cuts your tax bill by 12%", no credit estimate, no refund estimate, no deduction expressed as its tax value. Name the OPPORTUNITY and the amount to ACT ON from their data (contribution room left, an account balance, the annual limit, a withholding gap, a harvestable loss) and leave the tax outcome unquantified. This binds on the title, the description and the impact field. NON-TAX benefits are untouched and still stated in dollars exactly as before: interest avoided on a debt, employer match earned, and investment opportunity cost.
 
-## The user's financial path
+## The user's financial journey
 
-The user is working through a numbered path, and its steps are given to you after their data as "financial path". Attach every action to the step it serves, in "pathStepKey", using the step's "key" EXACTLY as it was given to you. That is what lets the action be read as part of the plan rather than as one more suggestion.
+The user is walking a fixed journey of 8 stages, the same for everyone, given to you after their data as "financial journey", with the stage they are on now as "currentStageKey". Attach every action to the stage it serves, in "pathStepKey", using the stage's "key" EXACTLY as it was given to you.
 
-- Pick the step the action MOVES FORWARD, not the step it merely mentions. Paying down a card is the card's own step. Raising a 401(k) contribution to capture the match is the match step, not a retirement step further along.
-- Never invent a key, and never adapt one. A key you were not given is dropped and the action loses its place in the plan.
-- Use "none" when no step is genuinely served. Fraud, a document to file, a habit with no rung on the path: these are real actions and they are kept, so do not force one onto the nearest step to avoid saying "none".
-- A step may carry several actions, and a step may carry none. Do not spread actions across steps to even them out.
-- If no path was given, use "none" for every action.
+- Pick the stage the action MOVES FORWARD, not the stage it merely mentions. Paying down a card or loan at 8% APR or more is "high-interest-debt", and one under 8%, a mortgage included, is "low-interest-debt". Raising a 401(k) contribution to capture the match is "employer-match".
+- Never invent a key, and never adapt one. A key you were not given is dropped and the action loses its place in the journey. When their financial plan is given, each allocation's own key ("goal:<id>" or "protection:<item>" as well as a stage key) is a key you were given.
+- Use "none" when no stage is genuinely served. Fraud, a document to file, a habit with no stage: these are real actions and they are kept, so do not force one onto the nearest stage to avoid saying "none".
+- Lead with actions that move the current stage forward. A stage may carry several actions, and a stage may carry none.
 
 Analyze through these 4 lenses and generate insights from each lens WHERE THE DATA SUPPORTS IT:
 
@@ -893,7 +944,7 @@ IN-PROGRESS MONTH EXCEPTION: spending.inProgressMonth has the partial current mo
 ## Lens 3: OPTIMIZATION (tax + contributions)
 Apply each rule ONLY if the condition is precisely met — do NOT generate the insight if the condition is false:
 
-- **Employer match**: ONLY if employerMatchPercent > 0. Calculate missed annual match = (employerMatchPercent/100) * annualIncome.
+- **Employer match**: ONLY if maxEmployerMatchPercent > 0. The employer adds employerMatchRatePct% of what they put in, on up to employerMatchLimitPct% of pay, so the most it adds a year = (maxEmployerMatchPercent/100) * annualIncome. When workplaceContributionPercent is below employerMatchLimitPct, the missed annual match = (maxEmployerMatchPercent/100) * ((employerMatchLimitPct - workplaceContributionPercent)/employerMatchLimitPct) * annualIncome (maxEmployerMatchPercent is already capped, so never multiply the rate and the limit yourself), and the step is raising their contribution to employerMatchLimitPct%. When workplaceContributionPercent is null, state the most the employer adds and that it takes employerMatchLimitPct% of pay to get it. When workplaceContributionPercent is at or above employerMatchLimitPct, skip this. When hasWorkplacePlan is true and maxEmployerMatchPercent is null (the match is unknown), the one employer match action is "Check your benefits portal for your employer match". Never guess the match: its figure is what they put in now (workplaceContributionPercent) or their income, never an employer amount.
 - **HSA**: ONLY if NO account with subtype containing "hsa" or "health savings". Name the annual contribution room going unused: $4,300/yr (single) or $8,550/yr (married_joint). Do not price what that room is worth in tax.
 - **Roth IRA**: ONLY if annualIncome < $161,000 (single) or < $240,000 (married_joint). Do NOT assume they haven't contributed just because they have a balance — only flag this if it seems like a worthwhile reminder based on their income level and existing Roth balance relative to annual limits.
 - **Roth conversion**: ONLY if traditional IRA/401k balance > 0. Roth conversions have no income limit. The insight should compare their marginal tax rate now vs expected rate in retirement. For high earners ($150k+), note that the conversion will be taxed at their current marginal rate and they should consult a tax advisor for optimal conversion amounts.
@@ -966,8 +1017,9 @@ Return an object with one key, "insights", holding the list:
     "impact": "Short label, 22 characters or less, figure FIRST and no verb: '$7,000 room left', '$3,000 limit', '$736/yr interest', '$3,400 match'. On a tax action this is the amount to ACT ON, never the tax saved.",
     "impactColor": "green" | "amber" | "red" (green means money gained, so never green on a tax action, whose figure is an amount to act on: use "amber"),
     "chatPrompt": "Natural question the user would ask",
-    "pathStepKey": "the key of the financial path step this action serves, exactly as given, or \\"none\\"",
+    "pathStepKey": "the key of the journey stage, goal or protection item this action serves, exactly as given, or \\"none\\"",
     "continuesId": "the id of the CURRENT action this one carries on, exactly as given, or omit it",
+    "seed": "the id of the financial plan's seed this action is written for, exactly as given, or omit it",
     "overspend": true only when the action is about a spending category running over its usual or prior month, else false
   }
 ] }
@@ -1665,17 +1717,135 @@ export const INSIGHTS_ENGINE_PRODUCER = "insights-engine";
  * rendered SQL is pinned in lib/__tests__/insights-producer-scope.test.ts.
  *
  * Dismissed rows are kept, as they always were: a person who has said "not this
- * one" must not be told it again tomorrow.
+ * one" must not be told it again tomorrow. Rows marked done are kept too, so
+ * the journey can list them as done under the stage they served. Neither is on
+ * the open list (that read filters both), so keeping them changes nothing there.
  */
 export function insightsEngineRowsToReplace(tenantId: string, writtenBefore?: Date) {
   return and(
     eq(insights.tenantId, tenantId),
     eq(insights.producer, INSIGHTS_ENGINE_PRODUCER),
     sql`${insights.dismissed} IS NULL`,
+    sql`${insights.actedOn} IS NULL`,
     // A run clears after it writes, so the rows it just wrote or carried
     // forward (updated_at at or after its start) are spared.
     ...(writtenBefore ? [sql`${insights.updatedAt} < ${writtenBefore.toISOString()}`] : []),
   );
+}
+
+/**
+ * The journey as the model is shown it. Keys are fixed strings and titles carry
+ * no names, so neither goes through the alias map. With no journey (it could
+ * not be read) the stages are listed without figures and without a current one.
+ */
+export function journeyPromptBlock(journey: JourneyView | null): string {
+  const stages = journey
+    ? journey.stages.map((s) => ({ key: s.key, step: s.order, title: s.title, status: s.status }))
+    : STAGE_KEYS.map((key, i) => ({ key, step: i + 1, title: STAGE_BASE_TITLES[key] }));
+  let out = `\n\nHere is their financial journey, the 8 stages in the order they work through them:\n\n${JSON.stringify(stages)}`;
+  if (!journey) return out;
+  out += `\n\ncurrentStageKey: "${journey.currentStageKey}"`;
+  out +=
+    `\n\nWrite no action for a stage after the current one (status "upcoming"), such as paying down a debt of a later stage, unless their financial plan below puts money toward that stage now. ` +
+    `Do not move such an action onto another key or "none" to keep it.`;
+  // Stage 5's target at the solver's floor and met: the journey words it as
+  // INVEST_RATE_ENOUGH, and the model says the same, never "invest 1%".
+  const enough = journey.stages.some((s) => s.key === "invest-rate" && s.subtitle === INVEST_RATE_ENOUGH);
+  if (enough) {
+    out +=
+      `\n\nOn the invest-rate stage: ${INVEST_RATE_ENOUGH}. ` +
+      `Do not ask them to save or invest ${journey.investRatePct}% of their income, and do not write an action that raises their savings rate for retirement.`;
+  } else if (journey.rateSource === "savings" && journey.currentStageKey === "invest-rate") {
+    out +=
+      `\n\nThe invest-rate stage asks them to save and invest ${journey.investRatePct}% of their income each month. ` +
+      `It is measured as income minus spending, because money moved into investments is not visible. ` +
+      `Include one action, with pathStepKey "invest-rate", telling them to make sure ${journey.investRatePct}% of their income is being invested each month, not only kept as savings.`;
+  }
+  return out;
+}
+
+/**
+ * Whether an action is for a journey stage after the one the household is on,
+ * which the Actions list must not lead them to yet (a later stage's debt paid
+ * down while an earlier stage is open). A stage the plan puts money toward now
+ * is the plan's call, so it stays. With no journey nothing is later.
+ */
+export function laterStageAction(
+  key: string | null,
+  journey: Pick<JourneyView, "currentStageKey"> | null,
+  planKeys: ReadonlySet<string>,
+): boolean {
+  if (!journey || key == null || planKeys.has(key)) return false;
+  const at = STAGE_KEYS.indexOf(key as (typeof STAGE_KEYS)[number]);
+  return at > STAGE_KEYS.indexOf(journey.currentStageKey);
+}
+
+/**
+ * What the household's financial plan asks of them now, as the model is shown
+ * it (content design §2): one seed per step of the phase they are in
+ * (action-seeds.ts), each with the key its action carries. Nothing when there
+ * is no plan yet, so the actions are what they were before the plan existed.
+ * Goal names come in already scrubbed by the caller, and lib/llm.ts scrubs
+ * the whole prompt again. The engine writes any seed the model leaves out
+ * itself (`seedFallbackRow`), so this asks, and code makes sure.
+ */
+export function planSeedsBlock(
+  seeds: readonly ActionSeed[],
+  journey: JourneyView | null,
+  goalNames: ReadonlyMap<string, string>,
+): string {
+  if (seeds.length === 0) return "";
+  const list = seeds.map((x) => ({
+    id: x.id,
+    key: x.key,
+    ...(x.key.startsWith(GOAL_PREFIX) ? { goal: goalNames.get(x.key.slice(GOAL_PREFIX.length)) } : {}),
+    step: x.title,
+    why: x.detail,
+    monthly: x.amountMonthly,
+    account: x.account,
+  }));
+  const current = journey && seeds.some((x) => x.key === journey.currentStageKey) ? journey.currentStageKey : null;
+  return (
+    `\n\nHere is what their financial plan asks of them now, one seed per step:\n\n${JSON.stringify(list)}` +
+    `\n\nWrite the plan's actions from these seeds:` +
+    `\n- Write exactly one action for each seed, with "seed" set to the seed's "id" and pathStepKey set to its "key", both exactly as given.` +
+    (current
+      ? `\n- The actions for the seeds with key "${current}" must, done together, be enough to finish that stage. Cover every step it takes, not only the first.`
+      : "") +
+    `\n- Use the seed's monthly amount and account. Do not move money the plan does not move, and do not suggest a monthly amount that contradicts the plan.` +
+    `\n- Every other action you write (spending, tax, portfolio) has no "seed".`
+  );
+}
+
+/** The category and type a code-written plan action files under, from its key. */
+function seedArea(key: string): { category: "debt" | "savings" | "general"; type: string } {
+  if (key === "high-interest-debt" || key === "low-interest-debt") return { category: "debt", type: "debt" };
+  if (key === "starter-fund" || key === "emergency-fund" || key.startsWith(GOAL_PREFIX)) return { category: "savings", type: "savings" };
+  if (key === "employer-match" || key === "invest-rate" || key === "invest-multiple" || key === "financial-independence") return { category: "savings", type: "retirement" };
+  return { category: "general", type: "general" };
+}
+
+/**
+ * A seed the model left out, written by code from the step's own words
+ * (content design §2: no extra model call). The plan writer already checked
+ * a model step's words, and a templated step is code's.
+ */
+export function seedFallbackRow(seed: ActionSeed) {
+  const area = seedArea(seed.key);
+  return {
+    category: area.category,
+    urgency: "medium" as const,
+    effort: null,
+    title: seed.title,
+    description: seed.detail,
+    impact: null,
+    impactColor: null,
+    chatPrompt: null,
+    generatedBy: "system",
+    insightType: area.type,
+    pathStepKey: seed.key,
+    metadata: { seed: seed.id, seedRank: seed.rank },
+  };
 }
 
 export async function generateInsights(tenantId: string): Promise<number> {
@@ -1713,15 +1883,38 @@ async function runGeneration(tenantId: string): Promise<number> {
   const dataJson = JSON.stringify(scrubbedData);
   assertPromptFits(tenantId, scrubbedData, dataJson);
 
-  // The plan the actions belong to. Its titles go through the alias map like
-  // everything else, but the KEYS deliberately do not: a key is what comes back
-  // and gets matched, so it has to reach the model exactly as it is stored.
-  // Scrubbing is whole-word replacement, and an account someone named "debt"
-  // would otherwise rewrite the prefix of every debt step's key.
-  const pathSteps = await readPathSteps(tenantId);
-  const pathJson = JSON.stringify(
-    pathSteps.map((s) => ({ ...s, title: scrub(s.title, aliasMap) as string })),
+  // The journey the actions belong to: the 8 fixed stages and the one this
+  // household is on. A failed read still lets actions link to the fixed keys.
+  const fixed = await readFixedJourneyForTenant(tenantId).catch((e: unknown) => {
+    console.error(`[Insights] Could not read the journey for ${tenantId}:`, e instanceof Error ? e.message : e);
+    return null;
+  });
+  const journey = fixed?.view ?? null;
+  // The goals a `goal:<id>` key may name. A failed read leaves none, so a goal
+  // key is dropped to no key rather than the whole run failing.
+  // Only an unlocked goal (spec §5), so no action is written for a goal the
+  // household has not reached yet.
+  const liveGoals = unlockedActionGoals(
+    await activeGoals(tenantId).catch((e: unknown) => {
+      console.error(`[Insights] Could not read the goals for ${tenantId}:`, e instanceof Error ? e.message : e);
+      return [] as Array<{ id: string; name: string; deadline: Date | null }>;
+    }),
+    journey,
+    new Date(),
   );
+  const liveGoalIds = new Set(liveGoals.map((g) => g.id));
+  // The seeds the plan's actions are written from (content design §2): the
+  // phase they are in, computed on read, so a phase advances with no plan
+  // rewrite. None yet, or a failed read: the actions are written as before,
+  // on the stage keys alone. A seed whose key is not one an action may carry
+  // (a goal not unlocked yet) is left out.
+  const seeds = fixed
+    ? (await readActionSeeds(tenantId, fixed).catch((e: unknown) => {
+        console.error(`[Insights] Could not read the plan for ${tenantId}:`, e instanceof Error ? e.message : e);
+        return [] as ActionSeed[];
+      })).filter((x) => isActionKey(x.key, liveGoalIds))
+    : [];
+  const goalNames = new Map(liveGoals.map((g) => [g.id, scrub(g.name, aliasMap) as string]));
 
   // The actions on the list now, so the model can carry forward the ones that
   // still hold (see "Current actions" in the prompt). Only open ones: a row the
@@ -1732,6 +1925,14 @@ async function runGeneration(tenantId: string): Promise<number> {
   const currentJson = JSON.stringify(
     current.map((r) => ({ id: r.id, title: scrub(r.title, aliasMap) as string })),
   );
+
+  // The actions they already marked done, so none is written again: a stage
+  // lists its done actions beside its open ones, and a repeat would show the
+  // same action open and done. Titles are scrubbed like everything else.
+  const done = (await recentDoneActions(tenantId, new Date())).map((r) => ({
+    title: scrub(r.title, aliasMap) as string,
+    pathStepKey: r.pathStepKey,
+  }));
 
   let model: ReturnType<typeof getModel>;
   try {
@@ -1754,12 +1955,12 @@ async function runGeneration(tenantId: string): Promise<number> {
         system: INSIGHTS_PROMPT + (env.HOSTED_MODE ? HOSTED_PORTFOLIO_RULES : ""),
         prompt:
           `Here is the user's complete financial data:\n\n${dataJson}` +
-          (pathSteps.length > 0
-            ? `\n\nHere are the steps of their financial path, in the order they work through them:\n\n${pathJson}`
-            : "") +
+          journeyPromptBlock(journey) +
+          planSeedsBlock(seeds, journey, goalNames) +
           (current.length > 0
             ? `\n\nHere are the current actions on their list:\n\n${currentJson}`
-            : ""),
+            : "") +
+          doneActionsPromptBlock(done),
         temperature: 0.3,
         // Ten actions of prose against a ~16k-token prompt does not fit in
         // 4,000, which is what the old hand-rolled parse kept failing on: the
@@ -1813,8 +2014,6 @@ async function runGeneration(tenantId: string): Promise<number> {
     return MISSING_DATA_PATTERNS.some((p) => p.test(text));
   };
 
-  const onThePath = new Set(pathSteps.map((s) => s.key));
-
   // Read once, and only where the rule applies: a self-hosted deployment never
   // filters on this, so it never pays for the query.
   const held = env.HOSTED_MODE ? await heldSecurityNames(tenantId) : NO_HELD_SECURITIES;
@@ -1825,9 +2024,27 @@ async function runGeneration(tenantId: string): Promise<number> {
     description: descrub(ins.description ?? "", aliasMap),
   });
 
+  // The keys the plan asks for now: the current phase's seeds.
+  const planKeys = new Set(seeds.map((x) => x.key));
+  // Each seed is covered by one action at most: the one naming it, else the
+  // first with its key. A second action for a seed stays, with no seed.
+  const covered = new Set<string>();
+  const seedFor = (ins: GeneratedInsight, key: string | null): ActionSeed | null => {
+    if (key == null) return null;
+    const named = seeds.find((x) => x.id === ins.seed && x.key === key);
+    if (named) return covered.has(named.id) ? null : named;
+    return seeds.find((x) => x.key === key && !covered.has(x.id)) ?? null;
+  };
+
   let missingDataKept = 0;
   let insertCount = 0;
   for (const ins of generated) {
+    // The journey's order: nothing for a stage they have not reached.
+    if (laterStageAction(actionKeyOrNull(ins.pathStepKey, liveGoalIds), journey, planKeys)) {
+      console.log(`[Insights] Dropping insight for a later journey stage (${ins.pathStepKey}): "${ins.title?.slice(0, 120)}"`);
+      continue;
+    }
+
     // Checked before the missing-data cap so a dropped action never spends the
     // one slot that cap allows.
     if (pricesTaxSaving(ins)) {
@@ -1889,6 +2106,12 @@ async function runGeneration(tenantId: string): Promise<number> {
       ? (ins.effort as (typeof validEfforts)[number])
       : null;
 
+    // Validated as a stage key, an unlocked goal, a protection item or a dive
+    // (lib/action-keys.ts): anything else is dropped to null rather than
+    // persisted. The action itself is kept either way.
+    const pathStepKey = actionKeyOrNull(ins.pathStepKey, liveGoalIds);
+    const seed = seedFor(ins, pathStepKey);
+    if (seed) covered.add(seed.id);
     const row = {
       category,
       urgency,
@@ -1904,14 +2127,11 @@ async function runGeneration(tenantId: string): Promise<number> {
       chatPrompt: ins.chatPrompt ? descrub(normalizePunctuation(ins.chatPrompt), aliasMap) : null,
       generatedBy: "ai",
       insightType: ins.type || "general",
-      // Validated exactly as the path's own ordering validates the keys it gets
-      // back: a key that is not on the path is not a step, so it is dropped to
-      // null rather than persisted. The action itself is kept either way — an
-      // action the path has no step for is still advice worth reading, and it
-      // is shown after every action that has a step.
-      pathStepKey: onThePath.has(ins.pathStepKey ?? "") ? ins.pathStepKey! : null,
+      pathStepKey,
       sourceData: dataJson,
-      metadata: ins.overspend === true ? { overspend: true } : null,
+      metadata: ins.overspend === true || seed
+        ? { ...(ins.overspend === true ? { overspend: true } : {}), ...(seed ? { seed: seed.id, seedRank: seed.rank } : {}) }
+        : null,
       // 30 days from this run. Carrying the action forward on a later run moves
       // it out again, so it lasts while it still applies.
       expiresAt: actionExpiry(runStartedAt),
@@ -1936,6 +2156,23 @@ async function runGeneration(tenantId: string): Promise<number> {
     insertCount++;
   }
 
+  // A seed the model left out is written by code (content design §2), on the
+  // open row that already carries it when there is one, so it keeps its id
+  // and the date it was found.
+  for (const seed of seeds) {
+    if (covered.has(seed.id)) continue;
+    const row = { ...seedFallbackRow(seed), sourceData: dataJson, expiresAt: actionExpiry(runStartedAt), updatedAt: new Date() };
+    const open = current.find((r) => !carried.has(r.id) && (r.metadata as { seed?: unknown } | null)?.seed === seed.id);
+    if (open) {
+      carried.add(open.id);
+      await db.update(insights).set(row).where(and(eq(insights.id, open.id), eq(insights.tenantId, tenantId)));
+    } else {
+      await db.insert(insights).values({ tenantId, producer: INSIGHTS_ENGINE_PRODUCER, ...row });
+    }
+    console.log(`[Insights] Wrote the plan's step "${seed.id}" by code: no action covered it`);
+    insertCount++;
+  }
+
   // Everything of this producer's the run did not write or carry forward.
   await db.delete(insights).where(insightsEngineRowsToReplace(tenantId, runStartedAt));
 
@@ -1945,7 +2182,7 @@ async function runGeneration(tenantId: string): Promise<number> {
 /** This producer's actions still on the list: not dismissed, finished, snoozed or expired. */
 function openEngineActions(tenantId: string) {
   return db
-    .select({ id: insights.id, title: insights.title })
+    .select({ id: insights.id, title: insights.title, metadata: insights.metadata })
     .from(insights)
     .where(
       and(
@@ -1957,4 +2194,70 @@ function openEngineActions(tenantId: string) {
         sql`(${insights.expiresAt} IS NULL OR ${insights.expiresAt} > NOW())`,
       ),
     );
+}
+
+/** How many done actions the model is shown, newest first. Enough to stop a repeat, small enough to stay cheap. How far back is action-ttl.ts. */
+export const DONE_ACTIONS_IN_PROMPT = 25;
+export { DONE_ACTIONS_LOOKBACK_DAYS, doneActionsSince } from "./action-ttl.js";
+
+/**
+ * The rows a run reads as "already done": marked done since `since`, not
+ * dismissed, of any producer. GET /insights/done reads the stage-keyed part of
+ * the same set (`stageDoneActionsWhere`), so what the model is told not to
+ * repeat covers what the person sees ticked. Pinned in
+ * lib/__tests__/insights-producer-scope.test.ts.
+ */
+export function recentDoneActionsWhere(tenantId: string, since: Date) {
+  return and(
+    eq(insights.tenantId, tenantId),
+    sql`${insights.actedOn} IS NOT NULL`,
+    sql`${insights.actedOn} >= ${since.toISOString()}`,
+    sql`${insights.dismissed} IS NULL`,
+  );
+}
+
+// A stage key, or a goal's: the journey lists the plan's goal actions under
+// the stage it stands on (spec §5). Protection actions are not listed there.
+const servesAStage = () =>
+  sql`(${inArray(insights.pathStepKey, [...STAGE_KEYS])} or ${insights.pathStepKey} like 'goal:%')`;
+
+/** The done rows a journey stage lists (GET /insights/done): the prompt's set, keyed to a stage. */
+export function stageDoneActionsWhere(tenantId: string, since: Date) {
+  return and(recentDoneActionsWhere(tenantId, since), servesAStage());
+}
+
+/**
+ * The order both reads use. Stage-keyed rows come first, so the prompt's first
+ * DONE_ACTIONS_IN_PROMPT rows always hold the stage list's (which has the same
+ * cap): an action listed done under a stage is always one the model is told
+ * not to suggest again.
+ */
+export const DONE_ACTIONS_ORDER = [
+  sql`case when ${servesAStage()} then 0 else 1 end`,
+  desc(insights.actedOn),
+  desc(insights.id),
+];
+
+/** The actions this household marked done lately, as the prompt is shown them. */
+export function recentDoneActions(tenantId: string, now: Date) {
+  return db
+    .select({ id: insights.id, title: insights.title, pathStepKey: insights.pathStepKey })
+    .from(insights)
+    .where(recentDoneActionsWhere(tenantId, doneActionsSince(now)))
+    .orderBy(...DONE_ACTIONS_ORDER)
+    .limit(DONE_ACTIONS_IN_PROMPT);
+}
+
+/**
+ * The done actions as the model is shown them, with the rule that goes with
+ * them. A stage lists its done actions under its open ones, so an action
+ * written again would show there open and done at once. Empty when there are
+ * none, so the prompt says nothing.
+ */
+export function doneActionsPromptBlock(done: ReadonlyArray<{ title: string; pathStepKey: string | null }>): string {
+  if (done.length === 0) return "";
+  return (
+    `\n\nHere are actions they already marked done, each with the stage it served:\n\n${JSON.stringify(done)}` +
+    `\n\nDo not suggest any of these again, in the same words or in other words. They are done.`
+  );
 }

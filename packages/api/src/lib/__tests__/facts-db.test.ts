@@ -107,6 +107,8 @@ const expectedDebtFacts = {
       count: 2,
       clearsMonthly: { amount: 1500, count: 1 },
       needsRate: { amount: 200, count: 1 },
+      noRate: { amount: 200, count: 1 },
+      unknownCarry: { amount: 0, count: 0 },
     },
   },
 };

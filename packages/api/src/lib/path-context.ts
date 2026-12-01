@@ -1,6 +1,8 @@
 import { eq, desc, and, accounts, balanceSnapshots, goals, goalAccounts, type GoalDetails } from "@lasagna/core";
 import { db } from "./db.js";
-import { readMonthlySpend } from "./monthly-spend.js";
+import { readMonthlySpend, typicalMonth } from "./monthly-spend.js";
+import { rentalIncome } from "./rental-income.js";
+import { estimatedAfterTaxIncome, toFilingStatus } from "../services/tax-model.js";
 import { buildGoalAccountMap, resolveGoalAmount } from "./goal-progress.js";
 import { resolveDebtAccounts, type DebtAccount } from "./debt-accounts.js";
 import { readHouseholdProfile, readUserPersonalProfile, resolveProfile } from "./profile-resolver.js";
@@ -22,6 +24,8 @@ export interface PathGoal {
   targetAmount: number;
   currentAmount: number;
   deadline: Date | null;
+  /** What they plan to put toward it each month, or null for no figure. Optional so fixtures written before it need not name it. */
+  monthlyContribution?: number | null;
   /** Typed inputs for the five categories that derive their own target. Null for a plain amount goal. */
   details: GoalDetails | null;
 }
@@ -45,6 +49,25 @@ export interface PathContext {
    * understating it re-routes their money for good.
    */
   employerMatchPct: number | null;
+  /**
+   * Their answer to "Do you have a workplace retirement plan?" (spec §11).
+   * Null when not answered. With it, `employerMatchPct` above is the most the
+   * employer adds (rate x limit / 100), null while either number is unknown.
+   */
+  hasWorkplacePlan: boolean | null;
+  /** How much of each dollar they put in the employer matches, percent. 0: no match. */
+  employerMatchRatePct: number | null;
+  /** Up to what percent of pay the employer matches. Stage 2 finishes when the contribution reaches it. */
+  employerMatchLimitPct: number | null;
+  /** The match in their own words. */
+  employerMatchText: string | null;
+  /**
+   * What they put into their workplace retirement plan, as a percent of gross
+   * pay. Null when they have not said. Stage 2 finishes when it covers the
+   * match, and stage 5 adds it to `netSavingsRate`, since paychecks land net of
+   * it (and the take-home estimate takes it out too).
+   */
+  workplaceContributionPct: number | null;
   stateOfResidence: string | null;
   retirementAge: number;
   /** False when the 65 above is our default rather than a figure they gave us. */
@@ -82,12 +105,43 @@ export interface PathContext {
    * quotes comes from `stableMonthlyExpenses` below.
    */
   monthlyExpenses: number | null;
-  /** The stable trailing three-month figure every step is priced from. */
+  /** A typical month of household spending (monthly-spend.ts), rental costs left out. Every step is priced from it. */
   stableMonthlyExpenses: number | null;
-  /** Monthly income minus the stable spend figure. Null without spending history. */
+  /**
+   * What rental properties add to household income each month
+   * (rental-income.ts): the rent on file, less a typical month of what the
+   * rentals cost in the transactions, and less the costs on file for a rental
+   * whose rent does not land in a connected account. 0 with no rental, and
+   * negative when the costs exceed the rent. It is in `monthlySurplus`,
+   * `takeHomeMonthlyIncome` and the rates below, and stage 6 prices its
+   * target from spending less it.
+   */
+  rentalMonthlyIncome: number;
+  /**
+   * GROSS monthly income (rent included) minus the stable spend figure. Null without spending
+   * history. Taxes and payroll deductions never come out of it, so it is more
+   * than the household has to put anywhere. The v1 path, the v2 journey
+   * payload and the path summary read it. The plan and stage 5 read
+   * `netMonthlySavings` and `netSavingsRate` below.
+   */
   monthlySurplus: number | null;
-  /** The share of income the stable spend figure leaves. Null without spending history. */
+  /** The share of GROSS income the stable spend figure leaves. Null without spending history. */
   savingsRate: number | null;
+  /**
+   * What reaches their accounts each month: a typical month (monthly-spend.ts
+   * `typicalMonth`, the same months spending is read from) of paychecks and
+   * deposits, the deposits read as rent left out, or with none on file an
+   * estimate of `annualIncome` after federal income tax, FICA and their
+   * workplace plan contribution (tax-model.ts `estimatedAfterTaxIncome`).
+   * Plus `rentalMonthlyIncome`, so rent is counted once. `takeHomeSource`
+   * says where the pay part came from.
+   */
+  takeHomeMonthlyIncome: number;
+  takeHomeSource: 'deposits' | 'estimate';
+  /** Take-home pay minus the stable spend figure: net savings a month. Null without spending history. */
+  netMonthlySavings: number | null;
+  /** `netMonthlySavings` as a whole percent of GROSS monthly income, rent included. Null without spending history or income. */
+  netSavingsRate: number | null;
 
   // ── Balances ──
   /**
@@ -232,11 +286,34 @@ export async function buildPathContext(tenantId: string, userId: string): Promis
   // 30-day window they did not: a month that happened to be quiet read as a 99%
   // savings rate on the same screen where independence was priced at ten times
   // that month's spending.
-  const { monthlyExpenses, stableMonthlyExpenses } = await readMonthlySpend(tenantId);
+  const { monthlyExpenses, stableMonthlyExpenses, household: months } = await readMonthlySpend(tenantId);
+  // Rent is household income, less what the rentals cost (rental-income.ts has the one definition).
+  const rental = rentalIncome(months.rentals, months.deposits, typicalMonth(months.rentalCosts) ?? 0);
+  const rentalMonthlyIncome = rental.monthly;
+  const grossWithRent = monthlyIncome + rentalMonthlyIncome;
   const monthlySurplus =
-    stableMonthlyExpenses !== null ? monthlyIncome - stableMonthlyExpenses : null;
-  const savingsRate = monthlySurplus !== null && monthlyIncome > 0
-    ? Math.round((monthlySurplus / monthlyIncome) * 100)
+    stableMonthlyExpenses !== null ? grossWithRent - stableMonthlyExpenses : null;
+  const savingsRate = monthlySurplus !== null && grossWithRent > 0
+    ? Math.round((monthlySurplus / grossWithRent) * 100)
+    : null;
+
+  // Net savings: what lands less what is spent. The plan splits it and stage 5
+  // measures it, as a share of gross income like the stage's target. Pay is a
+  // typical month of the deposits less the ones read as rent, which comes in
+  // once as rentalMonthlyIncome.
+  const typicalPay = typicalMonth(months.income.map((total, m) => total - (rental.rentByMonth.get(m) ?? 0)));
+  const payDeposits = typicalPay !== null && typicalPay > 0 ? typicalPay : null;
+  const takeHomeMonthlyIncome =
+    (payDeposits ??
+      estimatedAfterTaxIncome(
+        annualIncome,
+        toFilingStatus(resolved.filingStatus),
+        (annualIncome * (resolved.workplaceContributionPercent ?? 0)) / 100,
+      ) / 12) + rentalMonthlyIncome;
+  const netMonthlySavings =
+    stableMonthlyExpenses !== null ? takeHomeMonthlyIncome - stableMonthlyExpenses : null;
+  const netSavingsRate = netMonthlySavings !== null && grossWithRent > 0
+    ? Math.round((netMonthlySavings / grossWithRent) * 100)
     : null;
 
   return {
@@ -247,6 +324,11 @@ export async function buildPathContext(tenantId: string, userId: string): Promis
     filingStatus: (resolved.filingStatus ?? null) as PathContext['filingStatus'],
     employmentType: resolved.employmentType ?? 'w2',
     employerMatchPct: resolved.employerMatchPercent ?? null,
+    hasWorkplacePlan: resolved.hasWorkplacePlan,
+    employerMatchRatePct: resolved.employerMatchRatePct,
+    employerMatchLimitPct: resolved.employerMatchLimitPct,
+    employerMatchText: resolved.employerMatchText,
+    workplaceContributionPct: resolved.workplaceContributionPercent,
     stateOfResidence: resolved.stateOfResidence ?? null,
     retirementAge: resolved.retirementAge ?? 65,
     retirementAgeSet: resolved.retirementAge != null,
@@ -257,8 +339,13 @@ export async function buildPathContext(tenantId: string, userId: string): Promis
 
     monthlyExpenses,
     stableMonthlyExpenses,
+    rentalMonthlyIncome,
     monthlySurplus,
     savingsRate,
+    takeHomeMonthlyIncome,
+    takeHomeSource: payDeposits !== null ? 'deposits' : 'estimate',
+    netMonthlySavings,
+    netSavingsRate,
 
     accountCount: accts.length,
     cashTotal, hsaBalance, rothIraBalance, trad401kBalance, brokerageBalance,
@@ -283,6 +370,7 @@ export async function buildPathContext(tenantId: string, userId: string): Promis
         goalBalanceById,
       ).amount,
       deadline: g.deadline ? new Date(g.deadline) : null,
+      monthlyContribution: g.monthlyContribution != null ? parseFloat(g.monthlyContribution) : null,
       details: (g.details as GoalDetails | null) ?? null,
     })),
   };
@@ -301,6 +389,11 @@ export function buildPathContextDefaults(overrides: Partial<PathContext> = {}): 
     filingStatus: null,
     employmentType: 'w2',
     employerMatchPct: null,
+    hasWorkplacePlan: null,
+    employerMatchRatePct: null,
+    employerMatchLimitPct: null,
+    employerMatchText: null,
+    workplaceContributionPct: null,
     stateOfResidence: null,
     retirementAge: 65,
     retirementAgeSet: false,
@@ -310,8 +403,13 @@ export function buildPathContextDefaults(overrides: Partial<PathContext> = {}): 
     isPSLFEligible: null,
     monthlyExpenses: null,
     stableMonthlyExpenses: null,
+    rentalMonthlyIncome: 0,
     monthlySurplus: null,
     savingsRate: null,
+    takeHomeMonthlyIncome: 0,
+    takeHomeSource: 'estimate',
+    netMonthlySavings: null,
+    netSavingsRate: null,
     accountCount: 0,
     cashTotal: 0,
     hsaBalance: 0,

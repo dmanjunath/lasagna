@@ -29,7 +29,7 @@ const DEFAULT_LLM_PRICE = { in: 1.0, out: 3.0 };
 // individual events. logPlaidEvent still records events as an audit trail and
 // for the dashboard's event counts, but writes costUsd = 0.
 
-export type LlmSource = "chat" | "chat-title" | "insights" | "recurring" | "tax-vision" | "security-classify" | "suggestions" | "narrative" | "strategy" | "freeform" | "quick-import" | "financial-path" | "financial-journey-v2" | "tax-summary" | "spend-cuts";
+export type LlmSource = "chat" | "chat-title" | "insights" | "recurring" | "tax-vision" | "security-classify" | "suggestions" | "narrative" | "strategy" | "freeform" | "quick-import" | "financial-path" | "financial-journey-v2" | "tax-summary" | "spend-cuts" | "card-carry" | "financial-plan" | "match-read" | "scenario" | "plan-eval" | "chat-eval" | "rules-refresh";
 export type PlaidSource = "sync" | "link";
 
 /** Pure + unit-testable: estimated USD for a call. */
@@ -73,6 +73,8 @@ export function logLlmUsage(input: {
   outputTokens?: number;
   /** OpenRouter's actual USD cost; falls back to the token estimate when absent. */
   costUsd?: number;
+  /** False: count the cost but write no row (a script with no database, such as the rules refresh in CI). */
+  persist?: boolean;
 }): number {
   const inputTokens = input.inputTokens ?? 0;
   const outputTokens = input.outputTokens ?? 0;
@@ -80,6 +82,7 @@ export function logLlmUsage(input: {
     typeof input.costUsd === "number" && Number.isFinite(input.costUsd) && input.costUsd >= 0
       ? input.costUsd
       : estimateLlmCostUsd(input.model, inputTokens, outputTokens);
+  if (input.persist === false) return costUsd;
   db.insert(activityEvents)
     .values({
       tenantId: input.tenantId,

@@ -16,7 +16,7 @@
  *                 spending figure the goals and the journey price from)
  */
 
-import { readUserPersonalProfile } from "../lib/profile-resolver.js";
+import { readUserPersonalProfile, resolveProfile } from "../lib/profile-resolver.js";
 import { fetchAccountsWithBalances } from "../lib/account-balances.js";
 import { readMonthlySpend } from "../lib/monthly-spend.js";
 import { getHoldingsInput } from "../routes/portfolio.js";
@@ -90,7 +90,7 @@ export async function resolveSimInputs(
   // scoped to their own data instead of the owner's.
   const profile = await readUserPersonalProfile(tenantId, userId);
 
-  // ── Monthly spending: the shared 3-month average, not one month's total ──
+  // ── Monthly spending: the shared typical month, not one month's total ──
   const { stableMonthlyExpenses } = await readMonthlySpend(tenantId);
   const spendingTotal = stableMonthlyExpenses ?? 0;
 
@@ -98,12 +98,13 @@ export async function resolveSimInputs(
     age: null, // derived from dateOfBirth below, matching the profile route
     dateOfBirth: profile?.dateOfBirth ? profile.dateOfBirth.toISOString() : null,
     annualIncome: profile?.annualIncome ? parseFloat(profile.annualIncome) : null,
-    employerMatchPercent:
-      profile?.employerMatch != null ? parseFloat(profile.employerMatch) : null,
+    // The most the employer adds, rate x limit / 100 of pay (spec §11).
+    employerMatchPercent: resolveProfile(null, profile ?? null).employerMatchPercent,
     retirementAge: profile?.retirementAge ?? null,
     spendingTotal,
     startingBalance,
     allocation,
+    workplaceContributionPct: profile?.workplaceContribution ? parseFloat(profile.workplaceContribution) : null,
   };
 
   const inputs = deriveSimInputs(raw, overrides);

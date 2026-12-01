@@ -89,3 +89,11 @@ describe("txnFilterConditions", () => {
     expect(q.sql).toContain("c.name ILIKE");
   });
 });
+
+describe("hasSuggestion (7g)", () => {
+  it("reads from the query string and the body, and refuses anything but a boolean", () => {
+    expect(parseTxnFilterQuery((k) => (k === "hasSuggestion" ? "true" : undefined), () => undefined)).toEqual({ ok: { hasSuggestion: true } });
+    expect(parseTxnFilter({ hasSuggestion: false })).toEqual({ ok: { hasSuggestion: false } });
+    expect(parseTxnFilter({ hasSuggestion: "maybe" })).toHaveProperty("error");
+  });
+});

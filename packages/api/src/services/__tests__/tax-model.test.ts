@@ -65,3 +65,33 @@ describe("tax-model (2025)", () => {
     expect(tax.toFilingStatus("nonsense")).toBe("single");
   });
 });
+
+describe("estimatedAfterTaxIncome (the take-home fallback)", () => {
+  it("is gross less federal income tax on the standard deduction and FICA", () => {
+    // 96,000 single: taxable 81,000, tax 1,192.50 + 4,386 + 7,155.50 = 12,734.
+    // FICA 7.65% of 96,000 = 7,344.
+    expect(tax.estimatedAfterTaxIncome(96_000, "single")).toBeCloseTo(96_000 - 12_734 - 7_344, 2);
+  });
+
+  it("stops Social Security at the wage base", () => {
+    const gross = 300_000;
+    const fica = 0.062 * 176_100 + 0.0145 * gross;
+    const income = tax.ordinaryTax(gross - tax.standardDeduction("married_joint"), "married_joint");
+    expect(tax.estimatedAfterTaxIncome(gross, "married_joint")).toBeCloseTo(gross - income - fica, 2);
+  });
+
+  it("is 0 on no income", () => {
+    expect(tax.estimatedAfterTaxIncome(0, "single")).toBe(0);
+  });
+
+  it("takes a workplace plan contribution out before income tax but not before FICA", () => {
+    // 96,000 single with 9,600 deferred: taxable 71,400, tax 1,192.50 + 4,386 + 5,043.50 = 10,622.
+    // FICA still on all 96,000 = 7,344. Take-home 96,000 - 9,600 - 10,622 - 7,344.
+    expect(tax.estimatedAfterTaxIncome(96_000, "single", 9_600)).toBeCloseTo(96_000 - 9_600 - 10_622 - 7_344, 2);
+    // It lowers take-home by less than the amount put in.
+    const drop = tax.estimatedAfterTaxIncome(96_000, "single") - tax.estimatedAfterTaxIncome(96_000, "single", 9_600);
+    expect(drop).toBeGreaterThan(0);
+    expect(drop).toBeLessThan(9_600);
+    expect(tax.estimatedAfterTaxIncome(96_000, "single", 0)).toBe(tax.estimatedAfterTaxIncome(96_000, "single"));
+  });
+});

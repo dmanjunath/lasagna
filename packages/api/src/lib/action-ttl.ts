@@ -10,3 +10,11 @@ export const ACTION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export function actionExpiry(now: Date = new Date()): Date {
   return new Date(now.getTime() + ACTION_TTL_MS);
 }
+
+/** How far back a done action counts as done: the prompt's read, GET /insights/done, and a closed seed (plan-inputs.ts). */
+export const DONE_ACTIONS_LOOKBACK_DAYS = 90;
+
+/** The start of the done window. */
+export function doneActionsSince(now: Date): Date {
+  return new Date(now.getTime() - DONE_ACTIONS_LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
+}

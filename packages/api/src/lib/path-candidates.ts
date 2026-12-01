@@ -1,3 +1,4 @@
+import { rules } from './financial-rules.js';
 import { RETIREMENT_INCOME_MULTIPLE, type GoalDetails } from '@lasagna/core';
 import type { PathContext } from './path-context.js';
 import { payoffStanding, type DebtAccount } from './debt-accounts.js';
@@ -357,16 +358,10 @@ export const CONTRIBUTION_TAX_YEAR = 2026;
  * the IRS actually measures, so it can only ever under-claim eligibility. A
  * filing status we do not hold means we do not name the account at all.
  */
-const ROTH_PHASE_OUT_START: Record<NonNullable<PathContext['filingStatus']>, number> = {
-  single: 153_000,
-  head_of_household: 153_000,
-  married_joint: 242_000,
-  married_separate: 0,
-};
 
 export function canFullyFundRothIra(ctx: PathContext): boolean {
   if (ctx.filingStatus === null) return false;
-  return ctx.annualIncome > 0 && ctx.annualIncome < ROTH_PHASE_OUT_START[ctx.filingStatus];
+  return ctx.annualIncome > 0 && ctx.annualIncome < rules().get('limit.roth_ira_phase_out_start')[ctx.filingStatus];
 }
 
 /**
@@ -385,7 +380,8 @@ export function canFullyFundRothIra(ctx: PathContext): boolean {
  * ordering somebody to fill space they cannot reach.
  */
 export function hasEmployerPlan(ctx: PathContext): boolean {
-  return ctx.employerMatchPct !== null;
+  // A Yes with the match numbers still unknown is a plan too (spec §11).
+  return ctx.hasWorkplacePlan === true || ctx.employerMatchPct !== null;
 }
 
 /**
@@ -420,11 +416,15 @@ export function hasEmployerPlan(ctx: PathContext): boolean {
  */
 export function contributionLimits(ctx: PathContext) {
   const years = ctx.age ?? 0;
-  const rothMax = canFullyFundRothIra(ctx) ? (years >= 50 ? 8600 : 7500) : 0;
+  const r = rules();
+  const ira = r.get('limit.ira');
+  const k401 = r.get('limit.workplace');
+  const hsa = r.get('limit.hsa');
+  const rothMax = canFullyFundRothIra(ctx) ? ira.base + (years >= 50 ? ira.catchUp50 : 0) : 0;
   const k401Max = hasEmployerPlan(ctx)
-    ? years >= 60 && years <= 63 ? 35750 : years >= 50 ? 32500 : 24500
+    ? k401.elective + (years >= 60 && years <= 63 ? k401.catchUp60to63 : years >= 50 ? k401.catchUp50 : 0)
     : 0;
-  const hsaMax = ctx.hasHDHP === true ? 4400 + (years >= 55 ? 1000 : 0) : 0;
+  const hsaMax = ctx.hasHDHP === true ? hsa.self + (years >= 55 ? hsa.catchUp55 : 0) : 0;
   return { rothMax, k401Max, hsaMax, total: rothMax + k401Max + hsaMax };
 }
 
@@ -561,7 +561,8 @@ export function taxAdvantagedChoice(ctx: PathContext): TaxAdvantagedChoice {
 
 /** The emergency-fund target in months, from how steady the income is. */
 export function emergencyFundMonths(employmentType: string | null): number {
-  return employmentType === 'self_employed' || employmentType === '1099' ? 9 : 6;
+  const months = rules().get('planning.emergency_fund_months');
+  return employmentType === 'self_employed' || employmentType === '1099' ? months[employmentType] : months.default;
 }
 
 // ── Candidates ────────────────────────────────────────────────────────────────

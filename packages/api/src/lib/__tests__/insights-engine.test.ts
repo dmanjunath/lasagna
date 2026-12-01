@@ -2,11 +2,15 @@ import { describe, it, expect } from "vitest";
 import {
   normalizePunctuation,
   debtAccountPaidInFull,
+  debtAccountCarryNotSure,
   mentionsTaxSavingAmount,
   mentionsPersonalPortfolio,
   namesHeldSecurity,
   personalizesPortfolio,
+  snapshotProfile,
+  INSIGHTS_PROMPT,
 } from "../insights-engine.js";
+import { resolveProfile } from "../profile-resolver.js";
 
 describe("debtAccountPaidInFull — a card cleared each month is not a payoff target", () => {
   const card = (metadata: Record<string, unknown>) => ({ type: "credit", metadata });
@@ -48,6 +52,42 @@ describe("debtAccountPaidInFull — a card cleared each month is not a payoff ta
 
   it("never applies a manual designation to a loan", () => {
     expect(debtAccountPaidInFull({ type: "loan", metadata: null, paidInFullMonthly: true })).toBe(false);
+  });
+});
+
+describe("the card check reaches the actions the same way it reaches the journey", () => {
+  const card = (over: Record<string, unknown> = {}) => ({ type: "credit", metadata: { interestRate: 22 }, ...over });
+
+  it("treats a card the check found paid in full as paid in full", () => {
+    expect(debtAccountPaidInFull(card({ carryStatus: "pays-in-full" }))).toBe(true);
+  });
+
+  it("lets the bank's statement outrank the check", () => {
+    expect(
+      debtAccountPaidInFull(
+        card({ carryStatus: "pays-in-full", metadata: { type: "credit_card", lastStatementBalance: 900, lastPaymentAmount: 30 } }),
+      ),
+    ).toBe(false);
+  });
+
+  it("flags a card the check could not call, and nothing else", () => {
+    expect(debtAccountCarryNotSure(card({ carryStatus: "not-sure" }))).toBe(true);
+    expect(debtAccountCarryNotSure(card({ carryStatus: "carries-balance" }))).toBe(false);
+    expect(debtAccountCarryNotSure(card({ carryStatus: "not-sure", paidInFullMonthly: true }))).toBe(false);
+    expect(debtAccountCarryNotSure({ type: "loan", metadata: null, carryStatus: "not-sure" })).toBe(false);
+  });
+});
+
+describe("the user's own carry answer reaches the actions the same way", () => {
+  const cleared = { type: "credit", metadata: { type: "credit_card", lastStatementBalance: 900, lastPaymentAmount: 900 } };
+
+  it("keeps a card they said carries a balance in the debt the model sees, over the bank's statement", () => {
+    expect(debtAccountPaidInFull(cleared)).toBe(true);
+    expect(debtAccountPaidInFull({ ...cleared, carryStatus: "carries-balance", carryReason: "user" })).toBe(false);
+  });
+
+  it("does not let the model's answer outrank the statement", () => {
+    expect(debtAccountPaidInFull({ ...cleared, carryStatus: "carries-balance", carryReason: "Interest every month." })).toBe(true);
   });
 });
 
@@ -517,5 +557,29 @@ describe("personalizesPortfolio — what both paths call", () => {
         held,
       ),
     ).toBe(false);
+  });
+});
+
+describe("the employer match reaches the actions as the most the employer adds (spec §11)", () => {
+  const owner = resolveProfile(null, {
+    dateOfBirth: null, annualIncome: "90000.00", employmentType: "w2", riskTolerance: null, retirementAge: 60,
+    employerMatch: "3.00", workplaceContribution: "3.00", hasHDHP: null, isPSLFEligible: null,
+    hasWorkplacePlan: true, employerMatchText: "50% up to 6%", employerMatchRate: "50.00", employerMatchLimit: "6.00", employerMatchSource: "model",
+  });
+
+  it("gives the snapshot the most the employer adds, the rate, the limit and what they put in", () => {
+    expect(snapshotProfile(owner)).toMatchObject({
+      maxEmployerMatchPercent: 3, employerMatchRatePct: 50, employerMatchLimitPct: 6, hasWorkplacePlan: true, workplaceContributionPercent: 3,
+    });
+    expect(snapshotProfile(owner)).not.toHaveProperty("employerMatchPercent");
+  });
+
+  it("prices the missed match from the most the employer adds, and asks for the benefits portal when it is unknown", () => {
+    expect(INSIGHTS_PROMPT).toContain("ONLY if maxEmployerMatchPercent > 0");
+    expect(INSIGHTS_PROMPT).toContain("Check your benefits portal for your employer match");
+    expect(INSIGHTS_PROMPT).not.toContain("(employerMatchPercent/100)");
+    // The missed match comes from the capped figure, never the raw rate x limit.
+    expect(INSIGHTS_PROMPT).toContain("(maxEmployerMatchPercent/100) * ((employerMatchLimitPct - workplaceContributionPercent)/employerMatchLimitPct) * annualIncome");
+    expect(INSIGHTS_PROMPT).not.toContain("(employerMatchRatePct/100) *");
   });
 });

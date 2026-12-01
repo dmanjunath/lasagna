@@ -73,6 +73,7 @@ describe("createSimulationTools – run_monte_carlo", () => {
     const baseResult = (await tools.run_monte_carlo.execute!({}, { messages: [], toolCallId: "test-base" })) as {
       successRate: number;
       horizonYears: number;
+      finalBalanceDistribution: { median: number };
     };
 
     // Retire much earlier — stress-tests the plan and should produce a different result.
@@ -80,14 +81,17 @@ describe("createSimulationTools – run_monte_carlo", () => {
     const earlyRetireResult = (await tools.run_monte_carlo.execute!(
       { retirementAge: 45 },
       { messages: [], toolCallId: "test-override" },
-    )) as { successRate: number; horizonYears: number };
+    )) as { successRate: number; horizonYears: number; finalBalanceDistribution: { median: number } };
 
     // The numbers should differ (early retirement means fewer accumulation years
     // and more withdrawal years, which typically changes the success rate).
     // If the base plan already retires at 45, resolve and check horizonYears diff.
     const resolved = await resolveSimInputs(tenantId, userId!);
     if (resolved.retirementAge !== 45) {
-      expect(earlyRetireResult.successRate).not.toBe(baseResult.successRate);
+      // A plan that succeeds either way reads 100% both times, so the median
+      // final balance is what shows the override reached the sim.
+      expect([earlyRetireResult.successRate, earlyRetireResult.finalBalanceDistribution.median])
+        .not.toEqual([baseResult.successRate, baseResult.finalBalanceDistribution.median]);
     } else {
       // retirementAge was already 45 — results should be identical
       expect(earlyRetireResult.successRate).toBe(baseResult.successRate);

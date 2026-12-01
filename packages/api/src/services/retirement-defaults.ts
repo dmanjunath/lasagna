@@ -56,6 +56,8 @@ export interface RawResolverData {
   spendingTotal: number | null;
   startingBalance: number;
   allocation: AssetAllocation;
+  /** Percent of gross pay into a workplace plan before pay lands. Optional: absent is none. */
+  workplaceContributionPct?: number | null;
 }
 
 const MS_PER_YEAR = 365.25 * 24 * 60 * 60 * 1000;
@@ -94,8 +96,11 @@ export function deriveSimInputs(
   // ── monthlySavings (retirement-v2.tsx:1306-1311) ────────────────────────────
   let monthlySavings = 0;
   if (income > 0) {
+    // A workplace contribution leaves pay before it lands, so it is saved even
+    // when spending takes everything else: out of the 75% first, then added back.
+    const contribution = income * ((raw.workplaceContributionPct ?? 0) / 100);
     const annualSavings =
-      Math.max(0, income * 0.75 - monthlySpend * 12) + income * (matchPct / 100);
+      Math.max(0, income * 0.75 - contribution - monthlySpend * 12) + contribution + income * (matchPct / 100);
     monthlySavings = Math.max(0, Math.min(15000, Math.round(annualSavings / 12 / 50) * 50));
   }
 

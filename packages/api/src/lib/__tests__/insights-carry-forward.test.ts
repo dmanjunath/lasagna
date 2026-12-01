@@ -46,7 +46,14 @@ vi.mock("../profile-resolver.js", () => ({
     age: null,
   }),
 }));
-vi.mock("../path-generator.js", () => ({ readPathSteps: async () => [] }));
+/** The owner's journey, or null (it could not be read). Set only by the plan seed tests. */
+let fixedJourney: unknown = null;
+vi.mock("../journey-state.js", () => ({ readFixedJourneyForTenant: async () => fixedJourney }));
+/** The plan's seeds today (action-seeds.ts). */
+let seedList: unknown[] = [];
+vi.mock("../plan-inputs.js", () => ({ readActionSeeds: async () => seedList }));
+vi.mock("../financial-plan-store.js", () => ({ readSystemPlan: async () => null }));
+vi.mock("../action-keys.js", async (orig) => ({ ...(await orig<typeof import("../action-keys.js")>()), activeGoals: async () => [] }));
 
 // ── A database that answers, without being one ──────────────────────────────
 
@@ -56,7 +63,12 @@ const profileWrites: Record<string, unknown>[] = [];
 const log: Array<{ op: "insert" | "update" | "delete"; row?: Record<string, unknown>; cond?: unknown }> = [];
 
 /** The actions already on the list, as openEngineActions reads them. */
-let currentRows: Array<{ id: string; title: string }> = [];
+let currentRows: Array<{ id: string; title: string; metadata?: unknown }> = [];
+
+/** The actions marked done, as recentDoneActions reads them (it alone selects `pathStepKey`). */
+let doneRows: Array<{ title: string; pathStepKey: string | null }> = [];
+/** The cap that read asked for. */
+let doneLimit: number | null = null;
 
 /** Extra accounts a test adds beside the checking account. */
 let extraAccounts: Record<string, unknown>[] = [];
@@ -82,8 +94,10 @@ function rowsFor(table: unknown): unknown[] {
     : [];
 }
 
-function selectChain() {
+function selectChain(fields?: Record<string, unknown>) {
   let table: unknown = null;
+  // The done read is the one select on insights that names pathStepKey.
+  const isDoneRead = () => table === insights && fields !== undefined && "pathStepKey" in fields;
   const self: Record<string, unknown> = {
     from: (t: unknown) => {
       table = t;
@@ -94,9 +108,12 @@ function selectChain() {
     where: () => self,
     orderBy: () => self,
     groupBy: () => self,
-    limit: () => self,
+    limit: (n: number) => {
+      if (isDoneRead()) doneLimit = n;
+      return self;
+    },
     then: (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) =>
-      Promise.resolve(rowsFor(table)).then(res, rej),
+      Promise.resolve(isDoneRead() ? doneRows : rowsFor(table)).then(res, rej),
   };
   return self;
 }
@@ -114,7 +131,7 @@ function settled() {
 
 vi.mock("../db.js", () => ({
   db: {
-    select: () => selectChain(),
+    select: (fields?: Record<string, unknown>) => selectChain(fields),
     query: { goalAccounts: { findMany: async () => [] } },
     delete: (table: unknown) => {
       if (table === insights) log.push({ op: "delete" });
@@ -139,7 +156,7 @@ vi.mock("../db.js", () => ({
 }));
 
 import { accounts, financialProfiles, insights, PgDialect } from "@lasagna/core";
-import { generateInsights } from "../insights-engine.js";
+import { DONE_ACTIONS_IN_PROMPT, generateInsights } from "../insights-engine.js";
 
 const TENANT = "00000000-0000-4000-8000-0000000000aa";
 const DAY = 24 * 60 * 60 * 1000;
@@ -167,6 +184,10 @@ beforeEach(() => {
   log.length = 0;
   currentRows = [{ id: "old-card", title: "Pay down your card" }, { id: "old-hsa", title: "Open an HSA" }];
   extraAccounts = [];
+  doneRows = [];
+  doneLimit = null;
+  fixedJourney = null;
+  seedList = [];
 });
 
 describe("a card the person pays in full is never offered as debt", () => {
@@ -189,7 +210,7 @@ describe("a card the person pays in full is never offered as debt", () => {
     respond([]);
     await generateInsights(TENANT);
     const prompt = llmGenerateObject.mock.calls[0][1].prompt as string;
-    const data = JSON.parse(prompt.slice(prompt.indexOf("{"), prompt.indexOf("\n\nHere are the current actions")));
+    const data = JSON.parse(prompt.slice(prompt.indexOf("{"), prompt.indexOf("\n\nHere is their financial journey")));
     expect(data.paidInFullCards.map((c: { name: string }) => c.name)).toEqual(["Everyday card"]);
     expect(data.debtTrajectory.map((d: { name: string }) => d.name)).not.toContain("Everyday card");
   });
@@ -246,5 +267,59 @@ describe("an action that still holds is carried forward", () => {
     respond([action({ type: "spending", title: "Cap dining near $119 after it jumped 34% to $159", overspend: true })]);
     await generateInsights(TENANT);
     expect(log.find((e) => e.op === "insert")!.row!.metadata).toEqual({ overspend: true });
+  });
+});
+
+describe("an action marked done is not written again", () => {
+  it("shows the model the done actions with their stages, and tells it not to repeat them", async () => {
+    doneRows = [
+      { title: "Open a high yield savings account", pathStepKey: "emergency-fund" },
+      { title: "Cancel the gym membership you stopped using", pathStepKey: null },
+    ];
+    respond([]);
+    await generateInsights(TENANT);
+    const prompt = llmGenerateObject.mock.calls[0][1].prompt as string;
+    expect(prompt).toContain("already marked done");
+    expect(prompt).toContain('{"title":"Open a high yield savings account","pathStepKey":"emergency-fund"}');
+    expect(prompt).toContain('{"title":"Cancel the gym membership you stopped using","pathStepKey":null}');
+    expect(prompt).toContain("Do not suggest any of these again");
+  });
+
+  it("asks for the newest few only, so the prompt stays small", async () => {
+    respond([]);
+    await generateInsights(TENANT);
+    expect(doneLimit).toBe(DONE_ACTIONS_IN_PROMPT);
+    expect(DONE_ACTIONS_IN_PROMPT).toBeLessThanOrEqual(25);
+  });
+
+  it("says nothing about done actions when there are none", async () => {
+    respond([]);
+    await generateInsights(TENANT);
+    expect(llmGenerateObject.mock.calls[0][1].prompt as string).not.toContain("already marked done");
+  });
+});
+
+describe("a plan step no action covered (slice 7c)", () => {
+  const seed = { id: "protection:will", key: "protection:will", title: "Write a will", detail: "Name a guardian.", amountMonthly: null, account: null, rank: -1 };
+
+  it("rewrites the open row that already carries the seed, so it keeps its id and the day it was found", async () => {
+    fixedJourney = { ctx: {}, view: { currentStageKey: "emergency-fund", stages: [] }, userId: "u" };
+    seedList = [seed];
+    currentRows = [{ id: "old-card", title: "Pay down your card" }, { id: "old-will", title: "Write a will", metadata: { seed: "protection:will", seedRank: -1 } }];
+    respond([action({ continuesId: "old-card" })]);
+    await generateInsights(TENANT);
+    const updates = log.filter((e) => e.op === "update");
+    expect(updates).toHaveLength(2);
+    expect(updates[1]!.row).toMatchObject({ title: "Write a will", generatedBy: "system", pathStepKey: "protection:will", metadata: { seed: "protection:will" } });
+    expect(condSql(updates[1]!.cond).params).toContain("old-will");
+    expect(log.filter((e) => e.op === "insert")).toHaveLength(0);
+  });
+
+  it("inserts it when no open row carries it", async () => {
+    fixedJourney = { ctx: {}, view: { currentStageKey: "emergency-fund", stages: [] }, userId: "u" };
+    seedList = [seed];
+    respond([]);
+    await generateInsights(TENANT);
+    expect(log.filter((e) => e.op === "insert").map((e) => e.row!.metadata)).toEqual([{ seed: "protection:will", seedRank: -1 }]);
   });
 });

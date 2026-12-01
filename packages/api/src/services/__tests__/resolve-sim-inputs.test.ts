@@ -1,5 +1,7 @@
-import { describe, it, expect, beforeAll } from "vitest";
-import { eq, sql, holdings, users } from "@lasagna/core";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { eq, sql, securities, tenants, users } from "@lasagna/core";
+import { archetype } from "../../evals/suggestions/archetypes.js";
+import { seedSuggestionArchetype } from "../../evals/suggestions/seed.js";
 import { db } from "../../lib/db.js";
 import { fetchAccountsWithBalances } from "../../lib/account-balances.js";
 import { getHoldingsInput } from "../../routes/portfolio.js";
@@ -7,16 +9,14 @@ import { aggregatePortfolio, extractAllocation } from "../portfolio-aggregator.j
 import { resolveSimInputs } from "../resolve-sim-inputs.js";
 
 // ── DB integration ────────────────────────────────────────────────────────────
-// Requires a running, seeded Postgres reachable via DATABASE_URL. Run from the
-// repo root:
-//   pnpm db:seed
+// Requires Postgres at DATABASE_URL on localhost:
 //   DATABASE_URL=postgresql://lasagna:lasagna@localhost:5439/lasagna \
 //     pnpm -F @lasagna/api test resolve-sim-inputs
 //
-// The default .env DATABASE_URL uses the docker-internal host `db:5432`, which
-// isn't resolvable from a host-run test — point DATABASE_URL at localhost:5439.
-// If the DB is unreachable or has no seeded tenant with holdings, the suite
-// self-skips (it does not fail) so CI without a DB stays green.
+// The suite seeds its own synthetic household (the suggestions eval's
+// portfolio archetype: profile, six months of transactions, positions) and
+// deletes it after, so it never depends on which tenants a local database
+// happens to hold. Without a reachable local DB it self-skips.
 
 const INVESTABLE_TYPES = new Set(["investment", "depository"]);
 
@@ -26,28 +26,21 @@ let dbAvailable = false;
 
 beforeAll(async () => {
   try {
-    // Pick the first tenant that has holdings — seed ids are regenerated on each
-    // `db:seed`, so we discover one at runtime rather than hardcoding.
-    const rows = await db
-      .select({ tenantId: holdings.tenantId })
-      .from(holdings)
-      .groupBy(holdings.tenantId)
-      .limit(1);
-    if (rows.length > 0) {
-      tenantId = rows[0].tenantId;
-      // Personal profile fields now resolve per-user, so the resolver needs a
-      // user id — use any member of the discovered tenant.
-      const urows = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.tenantId, tenantId))
-        .limit(1);
-      userId = urows[0]?.id ?? null;
-      dbAvailable = userId != null;
-    }
-  } catch {
+    const h = await seedSuggestionArchetype(archetype("portfolio-guessed"), `simin-${Date.now().toString(36)}`);
+    tenantId = h.tenantId;
+    userId = h.userId;
+    dbAvailable = true;
+  } catch (e) {
+    console.warn("resolve-sim-inputs setup failed:", e instanceof Error ? e.message : e);
     dbAvailable = false;
   }
+}, 60_000);
+
+afterAll(async () => {
+  if (!tenantId) return;
+  await db.delete(users).where(eq(users.tenantId, tenantId)).catch(() => {});
+  await db.delete(tenants).where(eq(tenants.id, tenantId)).catch(() => {});
+  await db.delete(securities).where(sql`${securities.plaidSecurityId} like ${`eval-sugg-${tenantId}-%`}`).catch(() => {});
 });
 
 describe("resolveSimInputs (integration)", () => {

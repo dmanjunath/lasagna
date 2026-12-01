@@ -1,23 +1,19 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { db } from "../../lib/db.js";
-import { plans, planEdits, financialPlans } from "@lasagna/core";
-import { eq, and, ne } from "@lasagna/core";
+import { plans, planEdits } from "@lasagna/core";
+import { eq, and } from "@lasagna/core";
 import { uiPayloadSchema } from "../types.js";
-import { resolvePlanGrounding, parseAssumptions } from "../../services/plan-grounding.js";
-import { fetchAccountsWithBalances } from "../../lib/account-balances.js";
-import {
-  regeneratePlan,
-  type PlanAssumptions,
-  type DocumentSections,
-} from "../../services/plan-assumptions.js";
-import { claimPlanRegeneration } from "../../lib/plan-regen-guard.js";
-import type { GoalsSection, NamedGoal } from "../../services/goals-section.js";
+import { resolvePlanGrounding } from "../../services/plan-grounding.js";
+import { listUserScenarios, readLatestReady, readScenarioIdentity, versionSummaries } from "../../lib/scenario-store.js";
+import { readScenarioDetail } from "../../lib/scenario-read.js";
+import { env } from "../../lib/env.js";
 
-// Read-only tool for the NEW Financial Plans (financial_plans table). Grounds
-// the agent in a plan's already-computed sections so its answers reconcile with
-// the plan's Retirement Readiness section. Scoped by tenantId + userId (a plan
-// is per-user), so a caller can never read another user's plan. Separate from
+// Read-only tool for a thread linked to a financial scenario (spec §12).
+// Grounds the agent in the latest ready version's computed sections so its
+// answers reconcile with the scenario page. Scoped by readScenarioIdentity: the
+// household's Default to any member, any other scenario to its author only.
+// Chat never writes a plan (the scenario pages do). Separate from
 // createPlanTools, which serves the LEGACY `plans` table.
 export function createFinancialPlanTools(
   tenantId: string,
@@ -39,248 +35,112 @@ export function createFinancialPlanTools(
         return grounding;
       },
     }),
+  };
+}
 
-    update_financial_plan_goals: tool({
-      description:
-        "Save the user's stated plan GOALS onto THIS plan. Call this as the user answers, once per field or in batches — you only need to pass the fields you learned, and any field you omit keeps its current value (a merge, never a clobber). Use it for: retirement age, plan-end age (the age money should last through), desired ANNUAL pre-tax retirement income, and named goals (e.g. kids' college, travel, charity). Named goals REPLACE the existing named-goals list, so include every named goal you want kept.",
-      // Only the goal fields — the plan id is bound server-side to the thread's
-      // plan, so the model never supplies (and can't request) a plan id.
+/** Said once: the tool's description and the system prompt both use it. */
+export const SCENARIOS_IN_CHAT =
+  "Scenarios are written on the Financial scenarios page, never in chat: when someone asks to change one, tell them to use Update with feedback or Fork there.";
+
+// The household's financial scenarios, read-only, on every thread (spec §12,
+// decision 13). The Default is listed as "default". Reads never call a model.
+export function createScenarioTools(tenantId: string, userId: string) {
+  return {
+    get_financial_scenario: tool({
+      description: `Read the household's financial scenarios: the Default scenario (id "default", their plan) and the ones this person wrote. With no id, lists them. With an id and an optional version, returns that version's figures, and its plan: whatToDoNow (this month's actions with their monthly amounts), currentPhase (where the money goes now, by account) and laterPhases. For "what does my plan want me to do", "what should I do this month" or any question about their plan, call it with id "default" and answer from plan.whatToDoNow and plan.currentPhase. Use only these numbers. ${SCENARIOS_IN_CHAT}`,
       inputSchema: z.object({
-        retirementAge: z.number().int().min(30).max(100).optional(),
-        planEndAge: z.number().int().min(50).max(120).optional(),
-        retirementIncome: z.number().min(0).optional(),
-        namedGoals: z
-          .array(
-            z.object({
-              label: z.string().min(1).max(80),
-              targetAmount: z.number().min(0).optional(),
-              targetYear: z.number().int().min(1900).max(2200).optional(),
-              note: z.string().max(500).optional(),
-            }),
-          )
-          .optional(),
+        id: z.string().optional(),
+        version: z.number().int().optional(),
       }),
       // @ts-ignore
-      execute: async (input: {
-        retirementAge?: number;
-        planEndAge?: number;
-        retirementIncome?: number;
-        namedGoals?: NamedGoal[];
-      }) => {
-        // Load the bound plan, scoped to this tenant + user + non-archived, so
-        // the agent can never write to another user's (or a deleted) plan.
-        const [plan] = await db
-          .select({ id: financialPlans.id, document: financialPlans.document })
-          .from(financialPlans)
-          .where(
-            and(
-              eq(financialPlans.id, financialPlanId),
-              eq(financialPlans.tenantId, tenantId),
-              eq(financialPlans.userId, userId),
-              ne(financialPlans.status, "archived"),
-            ),
-          );
-
-        if (!plan) return { error: "Plan not found" };
-
-        let document: { sections?: Record<string, unknown> };
-        try {
-          document = plan.document ? JSON.parse(plan.document) : {};
-        } catch {
-          document = {};
+      execute: async ({ id, version }: { id?: string; version?: number }) => {
+        if (!id) {
+          const [system, mine] = await Promise.all([
+            readScenarioIdentity(tenantId, userId, "default"),
+            listUserScenarios(tenantId, userId),
+          ]);
+          const [systemLatest, sums] = await Promise.all([
+            system ? readLatestReady(system.id) : null,
+            versionSummaries(mine.map((p) => p.id)),
+          ]);
+          return {
+            scenarios: [
+              ...(systemLatest ? [{ id: "default", title: "Default scenario", latestVersion: systemLatest.version }] : []),
+              ...mine.map((p) => ({ id: p.id, title: p.title, latestVersion: sums.get(p.id)?.readyVersions[0] ?? null })),
+            ],
+          };
         }
-        const sections = document.sections ?? {};
-        const existing = (sections.goals as GoalsSection | undefined) ?? {
-          section: "goals" as const,
-        };
-
-        // Merge: only overwrite a field the model actually supplied. namedGoals
-        // is treated as a full replacement (the tool description tells the model
-        // to send the complete list).
-        const merged: GoalsSection = {
-          ...existing,
-          section: "goals",
-          ...(input.retirementAge !== undefined ? { retirementAge: input.retirementAge } : {}),
-          ...(input.planEndAge !== undefined ? { planEndAge: input.planEndAge } : {}),
-          ...(input.retirementIncome !== undefined
-            ? { retirementIncome: input.retirementIncome }
+        const detail = await readScenarioDetail(tenantId, userId, id, version);
+        const notWritten = { error: "The Default plan is not written yet. Answer from get_financial_path and get_spending_summary, and say their plan is still being written." };
+        if (!detail) return id === "default" ? notWritten : { error: "Scenario not found" };
+        if (detail !== "missing-version" && !detail.shown && detail.isDefault && version === undefined) return notWritten;
+        if (detail === "missing-version" || !detail.shown) return { error: "Version not found" };
+        const v = detail.shown;
+        const r = v.retirement;
+        const doc = v.plan;
+        const phase = doc?.phases[doc.currentPhase];
+        const months = (p: { startsMonth: string; endsMonth: string | null }) => (p.endsMonth ? `${p.startsMonth} to ${p.endsMonth}` : `${p.startsMonth} on`);
+        // The corrections the plan proposed and the household has not answered. Apply-then-tell, the plan's figures
+        // count them as accepted while the journey and the other tools read the data as it is.
+        // Loaded here so every module that builds chat's tools does not load the suggestion editors with it.
+        const { listPending } = await import("../../lib/plan-suggestions.js");
+        const pendingReasons = doc ? [...new Map((await listPending(tenantId)).map((it) => [it.suggestionId, it.reason])).values()] : [];
+        return {
+          title: detail.title,
+          scenario: detail.scenario,
+          version: v.version,
+          reason: v.reason,
+          changes: v.changes,
+          headline: v.headline,
+          monthly: v.monthly
+            ? {
+                summary: v.monthly.summary,
+                groups: v.monthly.groups.map((g) => ({ title: g.title, totalMonthly: g.totalMonthly })),
+                timeline: v.monthly.timeline,
+              }
+            : null,
+          retirement: r
+            ? {
+                successRate: r.readiness.successRate,
+                medianLastsToAge: r.readiness.medianLastsToAge,
+                retirementAge: r.readiness.retirementAge,
+                planThroughAge: r.readiness.planThroughAge,
+                thingsToWatch: r.thingsToWatch,
+              }
+            : null,
+          // The plan as its page shows it: what to do now (with the amounts), the phase they are in, the ones after.
+          ...(doc
+            ? {
+                plan: {
+                  summary: doc.summary,
+                  whereTheyAre: doc.positionLine,
+                  whatToDoNow: doc.nowSteps.map((n) => ({ title: n.title, detail: n.detail, amountMonthly: n.amountMonthly })),
+                  currentPhase: phase
+                    ? {
+                        title: phase.title,
+                        focus: phase.focus,
+                        months: months(phase),
+                        endsWhen: phase.endsLine,
+                        monthlyToPutToWork: phase.freeCash,
+                        groups: phase.groups.map((g) => ({ title: g.title, totalMonthly: g.totalMonthly, allocations: g.allocations.map((a) => ({ amountMonthly: a.amountMonthly, account: a.account })) })),
+                      }
+                    : null,
+                  laterPhases: doc.phases.slice(doc.currentPhase + 1).map((p) => ({ title: p.title, months: months(p), monthlyToPutToWork: p.freeCash })),
+                  ...(pendingReasons.length > 0
+                    ? {
+                        pendingSuggestions: {
+                          countedInPlan: env.SUGGESTIONS_MODE === "apply-then-tell",
+                          note: env.SUGGESTIONS_MODE === "apply-then-tell"
+                            ? "The plan's figures count these corrections as if the household accepted them. The journey and the other tools do not. When a figure differs between them, give both: today's figure, and the plan's if they accept the correction."
+                            : "The plan's figures do not count these corrections until the household accepts them.",
+                          items: pendingReasons,
+                        },
+                      }
+                    : {}),
+                },
+              }
             : {}),
-          ...(input.namedGoals !== undefined ? { namedGoals: input.namedGoals } : {}),
-          generatedAt: new Date().toISOString(),
         };
-
-        const nextDocument = { ...document, sections: { ...sections, goals: merged } };
-
-        await db
-          .update(financialPlans)
-          .set({ document: JSON.stringify(nextDocument) })
-          .where(
-            and(
-              eq(financialPlans.id, financialPlanId),
-              eq(financialPlans.tenantId, tenantId),
-              eq(financialPlans.userId, userId),
-              ne(financialPlans.status, "archived"),
-            ),
-          );
-
-        return { success: true, goals: merged };
-      },
-    }),
-
-    update_financial_plan_assumptions: tool({
-      description:
-        "Apply a plan CHANGE that adjusts an assumption and regenerates THIS plan. Supported changes: exclude/restore Social Security (includeSocialSecurity false/true), override the retirement age, the expected return (a DECIMAL, e.g. 0.06 for 6%), the monthly retirement spend (dollars), and hypothetically SELLING a property (sellPropertyAccountId = the real-estate account id from get_financial_plan's realEstate.properties). Selling removes that property and its mortgage and reinvests the net equity alongside the existing investments. Reverse a sale with unsellPropertyAccountId. Only pass the fields the user asked to change; any field you omit keeps its current value (a merge, never a clobber). Do NOT use this for anything outside that set (e.g. tax bracket); explain what you can and cannot adjust instead. After it returns, confirm in prose what changed.",
-      // Only the assumption fields — the plan id is bound server-side to the
-      // thread's plan, so the model never supplies (and can't request) a plan id.
-      // No .min/.max on numbers and no string maxLength: those serialize to
-      // JSON-Schema keywords the OpenRouter -> Bedrock route rejects.
-      inputSchema: z.object({
-        includeSocialSecurity: z.boolean().optional(),
-        retirementAge: z.number().int().optional(),
-        expectedReturn: z.number().optional(),
-        monthlySpend: z.number().optional(),
-        sellPropertyAccountId: z.string().optional(),
-        unsellPropertyAccountId: z.string().optional(),
-      }),
-      // @ts-ignore
-      execute: async (input: {
-        includeSocialSecurity?: boolean;
-        retirementAge?: number;
-        expectedReturn?: number;
-        monthlySpend?: number;
-        sellPropertyAccountId?: string;
-        unsellPropertyAccountId?: string;
-      }) => {
-        // Load the bound plan, scoped to this tenant + user + non-archived, so
-        // the agent can never write to another user's (or a deleted) plan.
-        const [plan] = await db
-          .select({
-            id: financialPlans.id,
-            title: financialPlans.title,
-            document: financialPlans.document,
-            assumptions: financialPlans.assumptions,
-          })
-          .from(financialPlans)
-          .where(
-            and(
-              eq(financialPlans.id, financialPlanId),
-              eq(financialPlans.tenantId, tenantId),
-              eq(financialPlans.userId, userId),
-              ne(financialPlans.status, "archived"),
-            ),
-          );
-
-        if (!plan) return { error: "Plan not found" };
-
-        // Merge: only overwrite an assumption the model actually supplied, so a
-        // change to one field leaves the others intact (and a reversal like
-        // includeSocialSecurity:true simply flips that one field back).
-        const existing = parseAssumptions(plan.assumptions) ?? {};
-        const merged: PlanAssumptions = {
-          ...existing,
-          ...(input.includeSocialSecurity !== undefined
-            ? { includeSocialSecurity: input.includeSocialSecurity }
-            : {}),
-          ...(input.retirementAge !== undefined ? { retirementAge: input.retirementAge } : {}),
-          ...(input.expectedReturn !== undefined ? { expectedReturn: input.expectedReturn } : {}),
-          ...(input.monthlySpend !== undefined ? { monthlySpend: input.monthlySpend } : {}),
-        };
-
-        // ── Sell / unsell a property (adjusts soldPropertyAccountIds) ───────────
-        // A sale must reference a real-estate account owned by THIS tenant. Load
-        // the tenant's properties once, validate the id, and on a bad/ambiguous id
-        // hand the list back so the agent can disambiguate (never guess-persist).
-        if (input.sellPropertyAccountId !== undefined || input.unsellPropertyAccountId !== undefined) {
-          const accts = await fetchAccountsWithBalances(tenantId);
-          const properties = accts.filter((a) => a.type === "real_estate");
-          const sold = new Set(merged.soldPropertyAccountIds ?? []);
-
-          if (input.sellPropertyAccountId !== undefined) {
-            const target = properties.find((p) => p.id === input.sellPropertyAccountId);
-            if (!target) {
-              return {
-                error: "Property not found",
-                properties: properties.map((p) => ({ id: p.id, name: p.name })),
-              };
-            }
-            sold.add(target.id); // dedup via the Set
-          }
-          if (input.unsellPropertyAccountId !== undefined) {
-            sold.delete(input.unsellPropertyAccountId); // reversible; no-op if absent
-          }
-
-          if (sold.size > 0) merged.soldPropertyAccountIds = [...sold];
-          else delete merged.soldPropertyAccountIds;
-        }
-
-        let document: { sections?: DocumentSections };
-        try {
-          document = plan.document ? JSON.parse(plan.document) : {};
-        } catch {
-          document = {};
-        }
-        const sections = document.sections ?? {};
-
-        // An empty assumptions set persists as null (e.g. after unselling the
-        // last property), matching the route's convention so chips render nothing.
-        const hasAssumptions = Object.keys(merged).length > 0;
-        const nextAssumptions = hasAssumptions ? merged : null;
-
-        // The household's regeneration budget applies here exactly as it does
-        // to the HTTP routes: this tool reaches the same strategy section.
-        // Claimed BEFORE the assumptions are persisted, so a refusal changes
-        // nothing at all and the user's plan still says what it said.
-        //
-        // Returned as a tool RESULT, not thrown. A throw surfaces to the model
-        // as a tool failure it will usually retry, which is the loop this
-        // limit exists to stop; a result is a sentence it can relay.
-        const denied = await claimPlanRegeneration(tenantId, "chat-assumptions");
-        if (denied) return { error: denied.error, rateLimited: true };
-
-        // Persist the merged assumptions FIRST so a regen failure still records
-        // the user's intent. Then regenerate into a NEW document and swap it in
-        // only on success — a regen error leaves the stored document untouched
-        // (never corrupts the plan) and reports regenerated:false.
-        await db
-          .update(financialPlans)
-          .set({ assumptions: hasAssumptions ? JSON.stringify(merged) : null })
-          .where(
-            and(
-              eq(financialPlans.id, financialPlanId),
-              eq(financialPlans.tenantId, tenantId),
-              eq(financialPlans.userId, userId),
-              ne(financialPlans.status, "archived"),
-            ),
-          );
-
-        let regenerated = false;
-        try {
-          const next = await regeneratePlan(
-            tenantId,
-            userId,
-            { title: plan.title, sections },
-            nextAssumptions,
-          );
-          await db
-            .update(financialPlans)
-            .set({ document: JSON.stringify({ ...document, sections: next.sections }) })
-            .where(
-              and(
-                eq(financialPlans.id, financialPlanId),
-                eq(financialPlans.tenantId, tenantId),
-                eq(financialPlans.userId, userId),
-                ne(financialPlans.status, "archived"),
-              ),
-            );
-          regenerated = true;
-        } catch (e) {
-          console.error(
-            `[update_financial_plan_assumptions] regeneration failed for plan ${financialPlanId}:`,
-            e,
-          );
-        }
-
-        return { success: true, assumptions: nextAssumptions, regenerated };
       },
     }),
   };

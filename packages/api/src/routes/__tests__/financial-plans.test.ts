@@ -12,92 +12,13 @@ vi.mock("@lasagna/core", () => ({
     id: "financialPlans.id",
     tenantId: "financialPlans.tenantId",
     userId: "financialPlans.userId",
+    kind: "financialPlans.kind",
     title: "financialPlans.title",
     document: "financialPlans.document",
     status: "financialPlans.status",
     createdAt: "financialPlans.createdAt",
     updatedAt: "financialPlans.updatedAt",
   },
-}));
-
-// The snapshot builder is exercised by its own path; here we stub it so the
-// router test stays a pure routing/scoping test that doesn't touch the DB math.
-const buildFinancialSnapshot = vi.fn();
-vi.mock("../../services/financial-snapshot.js", () => ({
-  buildFinancialSnapshot: (...args: unknown[]) => buildFinancialSnapshot(...args),
-}));
-
-const buildPortfolioSection = vi.fn();
-vi.mock("../../services/portfolio-section.js", () => ({
-  buildPortfolioSection: (...args: unknown[]) => buildPortfolioSection(...args),
-}));
-
-const buildRetirementReadiness = vi.fn();
-vi.mock("../../services/retirement-readiness.js", () => ({
-  buildRetirementReadiness: (...args: unknown[]) => buildRetirementReadiness(...args),
-}));
-
-const buildWhatIfSection = vi.fn();
-vi.mock("../../services/what-if-section.js", () => ({
-  buildWhatIfSection: (...args: unknown[]) => buildWhatIfSection(...args),
-}));
-
-// The schedule builder is deterministic and the strategy builder wraps the LLM;
-// stub both (and the grounding helper they're fed) so this stays a routing test
-// with no DB math or model call. Mocking them also keeps their heavy transitive
-// imports (portfolio.ts → security-classifier.ts) out of this suite.
-// Default: no schedule, no strategy.
-const buildRetirementSchedule = vi.fn();
-vi.mock("../../services/retirement-schedule.js", () => ({
-  buildRetirementSchedule: (...args: unknown[]) => buildRetirementSchedule(...args),
-}));
-const buildStrategySection = vi.fn();
-vi.mock("../../services/strategy-section.js", () => ({
-  buildStrategySection: (...args: unknown[]) => buildStrategySection(...args),
-}));
-// plan-assumptions (imported for the assumptions route) value-imports the
-// narrative builder for legacy regens; stub it so its agent/LLM graph
-// (security classifier etc.) stays out of this routing test.
-const buildNarrativeSection = vi.fn();
-vi.mock("../../services/narrative-section.js", () => ({
-  buildNarrativeSection: (...args: unknown[]) => buildNarrativeSection(...args),
-}));
-// Regeneration itself has its own unit test (services/plan-assumptions.test.ts).
-// Stubbed here so the assumptions route stays a routing/guard test.
-const regeneratePlan = vi.fn();
-vi.mock("../../services/plan-assumptions.js", () => ({
-  regeneratePlan: (...args: unknown[]) => regeneratePlan(...args),
-}));
-// The freeform create guard checks for investable balances; default: one
-// funded investment account so structured/freeform creates proceed.
-const fetchAccountsWithBalances = vi.fn();
-vi.mock("../../lib/account-balances.js", () => ({
-  fetchAccountsWithBalances: (...args: unknown[]) => fetchAccountsWithBalances(...args),
-}));
-// The regeneration budget + the in-flight claim are DB-backed and exercised in
-// lib/__tests__/plan-regen-guard.test.ts. Here they are controllable doubles so
-// the routing tests can drive an allowed run, a refused one, and a plan that is
-// already busy. Default (set in beforeEach): allowed, and free.
-const claimPlanRegeneration = vi.fn();
-const beginStructuredRun = vi.fn();
-const endStructuredRun = vi.fn();
-vi.mock("../../lib/plan-regen-guard.js", () => ({
-  claimPlanRegeneration: (...a: unknown[]) => claimPlanRegeneration(...a),
-  beginStructuredRun: (...a: unknown[]) => beginStructuredRun(...a),
-  endStructuredRun: (...a: unknown[]) => endStructuredRun(...a),
-}));
-
-vi.mock("../../services/plan-grounding.js", () => ({
-  parseAssumptions: (raw: unknown) => (typeof raw === "string" ? JSON.parse(raw) : null),
-  toCompactGrounding: (
-    planId: string,
-    title: string,
-    sections: unknown,
-    person: unknown,
-    assumptions: unknown,
-    schedule: unknown,
-  ) => ({ planId, title, sections, person, assumptions, schedule }),
-  resolvePersonContext: vi.fn(async () => ({ realEstate: null })),
 }));
 
 interface PlanRow {
@@ -107,9 +28,14 @@ interface PlanRow {
   title: string;
   document: string | null;
   status: string;
+  kind?: string;
 }
 let planTable: PlanRow[] = [];
 const insertValues = vi.fn();
+/** Which handle each insert went through: the db, or the transaction it opened. */
+const insertedVia: string[] = [];
+/** The handle db.transaction hands its callback. */
+const TX_MARK = "tx";
 const updateSet = vi.fn();
 
 function extractEqualities(where: unknown): {
@@ -135,13 +61,14 @@ function matchPlans(where: unknown): PlanRow[] {
     if ("financialPlans.id" in eqs && row.id !== eqs["financialPlans.id"]) return false;
     if ("financialPlans.tenantId" in eqs && row.tenantId !== eqs["financialPlans.tenantId"]) return false;
     if ("financialPlans.userId" in eqs && row.userId !== eqs["financialPlans.userId"]) return false;
+    if ("financialPlans.kind" in eqs && (row.kind ?? "retirement") !== eqs["financialPlans.kind"]) return false;
     if (nes["financialPlans.status"] != null && row.status === nes["financialPlans.status"]) return false;
     return true;
   });
 }
 
-vi.mock("../../lib/db.js", () => ({
-  db: {
+function fakeDb(via: string) {
+  return {
     select: (_proj?: unknown) => ({
       from: (_table: unknown) => ({
         where: (where: unknown) => {
@@ -157,6 +84,7 @@ vi.mock("../../lib/db.js", () => ({
     insert: (_table: unknown) => ({
       values: (vals: Record<string, unknown>) => {
         insertValues(vals);
+        insertedVia.push(via);
         const row = { id: "plan-new", ...vals } as unknown as PlanRow;
         planTable.push(row);
         return { returning: async () => [row] };
@@ -173,6 +101,23 @@ vi.mock("../../lib/db.js", () => ({
         };
       },
     }),
+  };
+}
+
+vi.mock("../../lib/db.js", () => ({
+  db: {
+    ...fakeDb("db"),
+    // The callback's result is the transaction's. A throw rolls back: the
+    // rows it inserted are taken out again.
+    transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+      const before = planTable.length;
+      try {
+        return await fn({ ...fakeDb(TX_MARK), mark: TX_MARK });
+      } catch (e) {
+        planTable.length = before;
+        throw e;
+      }
+    },
   },
 }));
 
@@ -212,194 +157,10 @@ const SNAPSHOT = {
   generatedAt: "2026-01-01T00:00:00.000Z",
 };
 
-const PORTFOLIO = {
-  section: "portfolio" as const,
-  totalValue: 100,
-  classes: [
-    { name: "US Stocks", value: 100, weight: 100, categories: [{ name: "S&P 500", value: 100, weight: 100 }] },
-  ],
-  generatedAt: "2026-01-01T00:00:00.000Z",
-};
-
-const RETIREMENT = {
-  section: "retirement" as const,
-  computed: true,
-  currentAge: 40,
-  retirementAge: 65,
-  planThroughAge: 90,
-  successRate: 88,
-  targetSuccess: 85,
-  verdict: "on_track" as const,
-  medianLastsToAge: null,
-  blendedExpectedReturn: 0.062,
-  growth: [{ age: 40, median: 100, p25: 90, p75: 110, phase: "accumulation" as const }],
-  methods: [
-    { strategy: "guardrails" as const, label: "Guardrails", successRate: 88, medianLastsToAge: null, recommended: true },
-  ],
-  recommendedStrategy: "guardrails" as const,
-  drawdownOrder: [{ bucket: "taxable" as const, label: "Taxable", balance: 100 }],
-  generatedAt: "2026-01-01T00:00:00.000Z",
-};
-
-const WHAT_IFS = {
-  section: "what_ifs" as const,
-  baseSuccessRate: 88,
-  scenarios: [
-    { label: "Retire 3 years earlier", overrides: { retirementAge: 62 }, successRate: 76, medianLastsToAge: null, deltaVsBase: -12 },
-  ],
-  generatedAt: "2026-01-01T00:00:00.000Z",
-};
-
 beforeEach(() => {
   vi.clearAllMocks();
   planTable = [];
-  buildFinancialSnapshot.mockResolvedValue(SNAPSHOT);
-  buildPortfolioSection.mockResolvedValue(PORTFOLIO);
-  buildRetirementReadiness.mockResolvedValue(RETIREMENT);
-  buildWhatIfSection.mockResolvedValue(WHAT_IFS);
-  // Default: schedule computes, no strategy.
-  buildRetirementSchedule.mockResolvedValue(SCHEDULE);
-  buildStrategySection.mockResolvedValue(null);
-  fetchAccountsWithBalances.mockResolvedValue([
-    { id: "acct-1", type: "investment", rawBalance: 100 },
-  ]);
-  claimPlanRegeneration.mockResolvedValue(null); // budget available
-  beginStructuredRun.mockResolvedValue(true); // no run in flight
-  endStructuredRun.mockResolvedValue(undefined);
-  regeneratePlan.mockResolvedValue({ sections: { snapshot: SNAPSHOT, retirement: RETIREMENT } });
-});
-
-const SCHEDULE = {
-  section: "schedule" as const,
-  computed: true,
-  rows: [],
-  flags: {},
-  assumptions: {},
-  generatedAt: "2026-01-01T00:00:00.000Z",
-};
-
-const STRATEGY = {
-  section: "strategy" as const,
-  situationHeadline: "You are on track for an early retirement.",
-  watchouts: [],
-  strategies: [],
-  explore: [],
-  generatedAt: "2026-01-01T00:00:00.000Z",
-};
-
-describe("POST /api/financial-plans", () => {
-  it("builds a snapshot, stores the document, and returns the parsed document", async () => {
-    const app = appWithSession(userA);
-    const res = await app.request("/api/financial-plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    expect(res.status).toBe(201);
-    const body = (await res.json()) as { plan: { document: { sections: { snapshot: unknown; portfolio: unknown; retirement: unknown; whatIfs: unknown } }; tenantId: string; userId: string } };
-    expect(buildFinancialSnapshot).toHaveBeenCalledWith("tenant-1", "user-a");
-    expect(buildPortfolioSection).toHaveBeenCalledWith("tenant-1");
-    expect(buildRetirementReadiness).toHaveBeenCalledWith("tenant-1", "user-a");
-    // What-ifs re-run the engine against the retirement section's base rate.
-    expect(buildWhatIfSection).toHaveBeenCalledWith("tenant-1", "user-a", RETIREMENT.successRate);
-    // Stored as a JSON string on the row, returned parsed. The deterministic
-    // schedule computes by default and is attached; no strategy on this path.
-    const stored = insertValues.mock.calls[0][0] as { document: string; tenantId: string; userId: string };
-    expect(JSON.parse(stored.document)).toEqual({ sections: { snapshot: SNAPSHOT, portfolio: PORTFOLIO, retirement: RETIREMENT, whatIfs: WHAT_IFS, schedule: SCHEDULE } });
-    expect(stored.tenantId).toBe("tenant-1");
-    expect(stored.userId).toBe("user-a");
-    expect(body.plan.document.sections.snapshot).toEqual(SNAPSHOT);
-    expect(body.plan.document.sections.portfolio).toEqual(PORTFOLIO);
-    expect(body.plan.document.sections.retirement).toEqual(RETIREMENT);
-    expect(body.plan.document.sections.whatIfs).toEqual(WHAT_IFS);
-  });
-
-  it("skips the what-if section when the retirement projection wasn't computable", async () => {
-    buildRetirementReadiness.mockResolvedValue({ ...RETIREMENT, computed: false, successRate: 0 });
-    const res = await appWithSession(userA).request("/api/financial-plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    expect(res.status).toBe(201);
-    // No base to compare against → the builder isn't even called.
-    expect(buildWhatIfSection).not.toHaveBeenCalled();
-    const stored = insertValues.mock.calls[0][0] as { document: string };
-    expect(JSON.parse(stored.document).sections).not.toHaveProperty("whatIfs");
-  });
-
-  it("still creates the plan (no what-ifs) when the what-if builder throws", async () => {
-    buildWhatIfSection.mockRejectedValue(new Error("sim exploded"));
-    const res = await appWithSession(userA).request("/api/financial-plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    // A scenario failure must never 500 the create — the plan ships without what-ifs.
-    expect(res.status).toBe(201);
-    const stored = insertValues.mock.calls[0][0] as { document: string };
-    expect(JSON.parse(stored.document).sections).not.toHaveProperty("whatIfs");
-  });
-
-  it("omits the schedule section when the schedule isn't computed", async () => {
-    buildRetirementSchedule.mockResolvedValue({ ...SCHEDULE, computed: false, rows: [] });
-    const res = await appWithSession(userA).request("/api/financial-plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    expect(res.status).toBe(201);
-    // An un-computed schedule (no balances on file) is not attached.
-    const stored = insertValues.mock.calls[0][0] as { document: string };
-    expect(JSON.parse(stored.document).sections).not.toHaveProperty("schedule");
-  });
-
-  it("includes the strategy section when the builder returns one, grounded on the schedule", async () => {
-    buildStrategySection.mockResolvedValue(STRATEGY);
-    const res = await appWithSession(userA).request("/api/financial-plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    expect(res.status).toBe(201);
-    // Strategy is grounded on the SAME compact figures WITH the schedule attached
-    // (the 6th arg to toCompactGrounding, surfaced by the test's grounding stub).
-    const grounding = buildStrategySection.mock.calls[0][2] as { sections: unknown; schedule: unknown };
-    expect(grounding.sections).toEqual({ snapshot: SNAPSHOT, portfolio: PORTFOLIO, retirement: RETIREMENT });
-    expect(grounding.schedule).toEqual(SCHEDULE);
-    const stored = insertValues.mock.calls[0][0] as { document: string };
-    expect(JSON.parse(stored.document).sections.strategy).toEqual(STRATEGY);
-  });
-
-  it("still creates the plan (no strategy) when the strategy builder throws", async () => {
-    buildStrategySection.mockRejectedValue(new Error("model exploded"));
-    const res = await appWithSession(userA).request("/api/financial-plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    // An LLM hiccup must never 500 the create — the plan ships without a strategy.
-    expect(res.status).toBe(201);
-    const stored = insertValues.mock.calls[0][0] as { document: string };
-    const parsed = JSON.parse(stored.document) as { sections: Record<string, unknown> };
-    expect(parsed.sections.snapshot).toEqual(SNAPSHOT);
-    expect(parsed.sections).not.toHaveProperty("strategy");
-  });
-
-  it("still creates the plan (no schedule, no strategy) when the schedule builder throws", async () => {
-    buildRetirementSchedule.mockRejectedValue(new Error("schedule exploded"));
-    const res = await appWithSession(userA).request("/api/financial-plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    // The schedule throw is caught before strategy runs — plan ships with neither.
-    expect(res.status).toBe(201);
-    const stored = insertValues.mock.calls[0][0] as { document: string };
-    const parsed = JSON.parse(stored.document) as { sections: Record<string, unknown> };
-    expect(parsed.sections).not.toHaveProperty("schedule");
-    expect(parsed.sections).not.toHaveProperty("strategy");
-  });
+  insertedVia.length = 0;
 });
 
 describe("GET /api/financial-plans", () => {
@@ -523,12 +284,18 @@ describe("GET /api/financial-plans/:id", () => {
     expect(res.status).toBe(404);
   });
 
-  it("404s after the plan is archived via DELETE", async () => {
-    const app = appWithSession(userA);
-    const del = await app.request(`/api/financial-plans/${uuid}`, { method: "DELETE" });
-    expect(del.status).toBe(200);
-    const res = await app.request(`/api/financial-plans/${uuid}`);
+  it("404s for an archived plan", async () => {
+    planTable[0]!.status = "archived";
+    const res = await appWithSession(userA).request(`/api/financial-plans/${uuid}`);
     expect(res.status).toBe(404);
+  });
+
+  it("serves a freeform report as it is stored, with no run to converge", async () => {
+    const freeform = { status: "generating", startedAt: "2026-01-01T00:00:00.000Z", html: "" };
+    planTable[0]!.document = JSON.stringify({ freeform });
+    const res = await appWithSession(userA).request(`/api/financial-plans/${uuid}`);
+    expect(((await res.json()) as { document: { freeform: unknown } }).document.freeform).toEqual(freeform);
+    expect(updateSet).not.toHaveBeenCalled();
   });
 
   it("400s on a malformed id", async () => {
@@ -537,179 +304,56 @@ describe("GET /api/financial-plans/:id", () => {
   });
 });
 
-describe("DELETE /api/financial-plans/:id", () => {
-  const uuid = "22222222-2222-4222-8222-222222222222";
-
-  it("soft-archives the caller's plan", async () => {
+describe("the legacy write routes are gone (spec §12)", () => {
+  const uuid = "33333333-3333-4333-8333-333333333333";
+  const json = { "Content-Type": "application/json" };
+  const GONE = { error: "Retirement plans are financial scenarios now. Open Financial scenarios." };
+  const writes: Array<[string, string, unknown?]> = [
+    ["POST", "", { type: "freeform" }],
+    ["PATCH", `/${uuid}`, { title: "Renamed" }],
+    ["DELETE", `/${uuid}`],
+    ["POST", `/${uuid}/feedback`, { feedback: "More travel" }],
+    ["POST", `/${uuid}/regenerate`],
+    ["PATCH", `/${uuid}/assumptions`, { includeSocialSecurity: false }],
+  ];
+  beforeEach(() => {
     planTable = [
-      { id: uuid, tenantId: "tenant-1", userId: "user-a", title: "A", document: "{}", status: "draft" },
+      { id: uuid, tenantId: "tenant-1", userId: "user-a", title: "A", document: JSON.stringify({ sections: { snapshot: SNAPSHOT } }), status: "draft" },
     ];
-    const res = await appWithSession(userA).request(`/api/financial-plans/${uuid}`, { method: "DELETE" });
-    expect(res.status).toBe(200);
-    expect(updateSet).toHaveBeenCalledWith({ status: "archived" });
-    expect(planTable[0].status).toBe("archived");
   });
 
-  it("404s (no update) for another tenant", async () => {
-    planTable = [
-      { id: uuid, tenantId: "tenant-1", userId: "user-a", title: "A", document: "{}", status: "draft" },
-    ];
-    const res = await appWithSession(otherTenant).request(`/api/financial-plans/${uuid}`, { method: "DELETE" });
-    expect(res.status).toBe(404);
-    expect(updateSet).not.toHaveBeenCalled();
-  });
+  for (const [method, path, body] of writes) {
+    it(`${method} ${path || "/"} answers 410 and changes nothing`, async () => {
+      const before = structuredClone(planTable);
+      const res = await appWithSession(userA).request(`/api/financial-plans${path}`, {
+        method,
+        ...(body ? { headers: json, body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status).toBe(410);
+      expect(await res.json()).toEqual(GONE);
+      expect(insertValues).not.toHaveBeenCalled();
+      expect(updateSet).not.toHaveBeenCalled();
+      expect(planTable).toEqual(before);
+    });
+  }
 });
 
-// ── The regeneration budget and the in-flight claim ──────────────────────────
-// Every path that reaches the expensive generation work has to answer for an
-// exhausted budget, including the ones that do the work in the background: the
-// money is spent whether or not the caller waits for it.
-describe("plan regeneration guards", () => {
-  const uuid = "33333333-3333-4333-8333-333333333333";
-  const DENIAL = {
-    error: "Your household can build or update a plan twice every 24 hours, and both attempts have been used.",
-    code: "rate_limited" as const,
-    retryAfter: "2026-09-18T09:05:00.000Z",
-  };
-
-  function seedPlan(document: string) {
+describe("the household's financial plan is not a retirement plan", () => {
+  const SYSTEM = "22222222-2222-4222-8222-222222222222";
+  beforeEach(() => {
     planTable = [
-      { id: uuid, tenantId: "tenant-1", userId: "user-a", title: "A", document, status: "draft" },
+      { id: "p1", tenantId: "tenant-1", userId: "user-a", title: "Retirement", document: "{}", status: "draft" },
+      { id: SYSTEM, tenantId: "tenant-1", userId: "user-a", title: "Your plan", document: "{}", status: "active", kind: "financial" },
     ];
-  }
-
-  it("429s a structured create and runs none of the builders", async () => {
-    claimPlanRegeneration.mockResolvedValue(DENIAL);
-    const res = await appWithSession(userA).request("/api/financial-plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    expect(res.status).toBe(429);
-    expect(await res.json()).toEqual(DENIAL);
-    expect(claimPlanRegeneration).toHaveBeenCalledWith("tenant-1", "plan-create");
-    expect(buildFinancialSnapshot).not.toHaveBeenCalled();
-    expect(buildStrategySection).not.toHaveBeenCalled();
-    expect(insertValues).not.toHaveBeenCalled();
   });
 
-  it("429s a freeform create and never inserts the plan row", async () => {
-    claimPlanRegeneration.mockResolvedValue(DENIAL);
-    const res = await appWithSession(userA).request("/api/financial-plans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "freeform" }),
-    });
-    expect(res.status).toBe(429);
-    expect(claimPlanRegeneration).toHaveBeenCalledWith("tenant-1", "freeform-create");
-    expect(insertValues).not.toHaveBeenCalled();
+  it("is not listed", async () => {
+    const res = await appWithSession(userA).request("/api/financial-plans");
+    const body = (await res.json()) as { plans: Array<{ id: string }> };
+    expect(body.plans.map((p) => p.id)).toEqual(["p1"]);
   });
 
-  it("429s freeform feedback without marking the report revising", async () => {
-    seedPlan(JSON.stringify({ freeform: { status: "ready", html: "<p>hi</p>" } }));
-    claimPlanRegeneration.mockResolvedValue(DENIAL);
-    const res = await appWithSession(userA).request(`/api/financial-plans/${uuid}/feedback`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ feedback: "make it shorter" }),
-    });
-    expect(res.status).toBe(429);
-    expect(claimPlanRegeneration).toHaveBeenCalledWith("tenant-1", "freeform-feedback");
-    expect(updateSet).not.toHaveBeenCalled();
-  });
-
-  it("429s a freeform refresh without touching the stored report", async () => {
-    seedPlan(JSON.stringify({ freeform: { status: "ready", html: "<p>hi</p>" } }));
-    claimPlanRegeneration.mockResolvedValue(DENIAL);
-    const res = await appWithSession(userA).request(`/api/financial-plans/${uuid}/regenerate`, {
-      method: "POST",
-    });
-    expect(res.status).toBe(429);
-    expect(claimPlanRegeneration).toHaveBeenCalledWith("tenant-1", "freeform-regenerate");
-    expect(updateSet).not.toHaveBeenCalled();
-  });
-
-  it("429s an assumptions change, persists nothing, and hands the plan back", async () => {
-    seedPlan(JSON.stringify({ sections: { snapshot: SNAPSHOT } }));
-    claimPlanRegeneration.mockResolvedValue(DENIAL);
-    const res = await appWithSession(userA).request(`/api/financial-plans/${uuid}/assumptions`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ retirementAge: 62 }),
-    });
-    expect(res.status).toBe(429);
-    expect(claimPlanRegeneration).toHaveBeenCalledWith("tenant-1", "plan-assumptions");
-    expect(regeneratePlan).not.toHaveBeenCalled();
-    // The user's change was refused, so it must not be recorded either.
-    expect(updateSet).not.toHaveBeenCalled();
-    // A refused claim releases the in-flight claim it took first.
-    expect(endStructuredRun).toHaveBeenCalledWith("tenant-1", "user-a", uuid);
-  });
-
-  it("409s an assumptions change while a run is already in progress", async () => {
-    seedPlan(JSON.stringify({ sections: { snapshot: SNAPSHOT } }));
-    beginStructuredRun.mockResolvedValue(false);
-    const res = await appWithSession(userA).request(`/api/financial-plans/${uuid}/assumptions`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ retirementAge: 62 }),
-    });
-    // Same status and same shape the freeform refresh already returns.
-    expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: "An update is already in progress" });
-    // The duplicate request is turned away WITHOUT spending an attempt.
-    expect(claimPlanRegeneration).not.toHaveBeenCalled();
-    expect(regeneratePlan).not.toHaveBeenCalled();
-  });
-
-  it("claims and releases around a successful assumptions change", async () => {
-    seedPlan(JSON.stringify({ sections: { snapshot: SNAPSHOT } }));
-    const res = await appWithSession(userA).request(`/api/financial-plans/${uuid}/assumptions`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ retirementAge: 62 }),
-    });
-    expect(res.status).toBe(200);
-    expect((await res.json()).regenerated).toBe(true);
-    expect(beginStructuredRun).toHaveBeenCalledWith("tenant-1", "user-a", uuid);
-    expect(endStructuredRun).toHaveBeenCalledWith("tenant-1", "user-a", uuid);
-  });
-
-  it("releases the plan when the regeneration throws", async () => {
-    seedPlan(JSON.stringify({ sections: { snapshot: SNAPSHOT } }));
-    regeneratePlan.mockRejectedValue(new Error("regen boom"));
-    const res = await appWithSession(userA).request(`/api/financial-plans/${uuid}/assumptions`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ retirementAge: 62 }),
-    });
-    expect(res.status).toBe(200);
-    expect((await res.json()).regenerated).toBe(false);
-    // A failed run still hands the plan back, or the next request waits out
-    // the staleness window for nothing.
-    expect(endStructuredRun).toHaveBeenCalledWith("tenant-1", "user-a", uuid);
-  });
-
-  it("guards the second concurrent request for the same plan, not the first", async () => {
-    seedPlan(JSON.stringify({ sections: { snapshot: SNAPSHOT } }));
-    // What Postgres does with the conditional UPDATE: the first caller takes
-    // the claim, the second finds it held.
-    let taken = false;
-    beginStructuredRun.mockImplementation(async () => {
-      if (taken) return false;
-      taken = true;
-      return true;
-    });
-    const fire = () =>
-      appWithSession(userA).request(`/api/financial-plans/${uuid}/assumptions`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ retirementAge: 62 }),
-      });
-    const [a, b] = await Promise.all([fire(), fire()]);
-    expect([a.status, b.status].sort()).toEqual([200, 409]);
-    // One run, not two.
-    expect(regeneratePlan).toHaveBeenCalledTimes(1);
-    expect(claimPlanRegeneration).toHaveBeenCalledTimes(1);
+  it("is not served by id", async () => {
+    expect((await appWithSession(userA).request(`/api/financial-plans/${SYSTEM}`)).status).toBe(404);
   });
 });

@@ -149,3 +149,100 @@ describe("buildWhatIfSection", () => {
     expect(section.scenarios.length).toBeGreaterThanOrEqual(2);
   });
 });
+
+// ── Slice 7e: "What moves your odds" ────────────────────────────────────────
+import { monthsToPayOff } from "@lasagna/core/debt-payoff";
+import type { ScheduleSection } from "../retirement-schedule.js";
+const buildRetirementSchedule = vi.fn<(t: string, u: string, o?: { order?: readonly string[] }) => Promise<ScheduleSection>>();
+vi.mock("../retirement-schedule.js", () => ({
+  buildRetirementSchedule: (t: string, u: string, o?: { order?: readonly string[] }) => buildRetirementSchedule(t, u, o),
+}));
+import { buildLevers, mortgageLever } from "../what-if-section.js";
+
+/** A schedule whose retirement years sum to `tax` in estimated tax, with 401(k) and Roth money at retirement. */
+function schedule(tax: number, buckets = { deferred: 100_000, roth: 50_000 }): ScheduleSection {
+  const row = (age: number, phase: "accumulation" | "retirement", estimatedTax: number) =>
+    ({
+      age, phase, estimatedTax,
+      buckets: {
+        taxable: { start: 10_000, growth: 0, contribution: 0, withdrawal: 0, end: 0 },
+        deferred: { start: buckets.deferred, growth: 0, contribution: 0, withdrawal: 0, end: 0 },
+        roth: { start: buckets.roth, growth: 0, contribution: 0, withdrawal: 0, end: 0 },
+        hsa: { start: 0, growth: 0, contribution: 0, withdrawal: 0, end: 0 },
+      },
+    }) as unknown as ScheduleSection["rows"][number];
+  return { section: "schedule", computed: true, rows: [row(64, "accumulation", 9_999), row(65, "retirement", tax / 2), row(66, "retirement", tax / 2)], flags: {} as ScheduleSection["flags"], assumptions: {} as ScheduleSection["assumptions"], generatedAt: "" };
+}
+
+describe("buildLevers", () => {
+  beforeEach(() => {
+    resolveSimInputs.mockImplementation(async (_t, _u, o) => ({ ...BASE_INPUTS, ...o }));
+    buildRetirementSchedule.mockImplementation(async (_t, _u, o) => schedule(o?.order ? 141_000 : 100_000));
+  });
+
+  it("reruns the plan retiring 3 years later and earlier and spending 10% less, each against the stored odds", async () => {
+    runRetirementSim.mockImplementation((i) => {
+      if (i.retirementAge === 68) return simResult(0.93);
+      if (i.retirementAge === 62) return simResult(0.61);
+      if (i.monthlySpend === 4500) return simResult(0.9);
+      return simResult(0.85);
+    });
+    const levers = await buildLevers("tenant-1", "user-a", { overrides: { monthlySavings: 2500 } }, 84);
+    expect(levers.filter((l) => l.successRate !== null).map((l) => [l.key, l.label, l.successRate, l.delta])).toEqual([
+      ["retire-later", "Retire at 68", 93, 9],
+      ["retire-earlier", "Retire at 62", 61, -23],
+      ["spend-less", "Spend 10% less in retirement", 90, 6],
+    ]);
+    // Every rerun sits on the plan's own overrides.
+    for (const c of resolveSimInputs.mock.calls) expect(c[2]).toMatchObject({ monthlySavings: 2500 });
+  });
+
+  it("retires earlier no sooner than next year, and not at all when that is the plan's own age", async () => {
+    resolveSimInputs.mockImplementation(async (_t, _u, o) => ({ ...BASE_INPUTS, currentAge: 63, ...o }));
+    expect((await buildLevers("t", "u", { overrides: {} }, 85)).find((l) => l.key === "retire-earlier")?.label).toBe("Retire at 64");
+    resolveSimInputs.mockImplementation(async (_t, _u, o) => ({ ...BASE_INPUTS, currentAge: 64, ...o }));
+    expect((await buildLevers("t", "u", { overrides: {} }, 85)).some((l) => l.key === "retire-earlier")).toBe(false);
+  });
+
+  it("leaves out retiring later when it would be at or past the plan's last age", async () => {
+    resolveSimInputs.mockImplementation(async (_t, _u, o) => ({ ...BASE_INPUTS, retirementAge: 88, ...o }));
+    expect((await buildLevers("t", "u", { overrides: {} }, 85)).some((l) => l.key === "retire-later")).toBe(false);
+  });
+
+  it("adds $300 extra on a mortgage that runs into retirement, measured as the change it makes", async () => {
+    const m = { balance: 330_000, apr: 6.5, payment: 2_000 };
+    const plan = mortgageLever(BASE_INPUTS, m, 300)!;
+    expect(plan.baseAge).toBe(40 + Math.floor(monthsToPayOff(330_000, 2_000, 6.5) / 12));
+    expect(plan.extraAge).toBe(40 + Math.floor(monthsToPayOff(330_000, 2_300, 6.5) / 12));
+    expect(plan.baseAge).toBeGreaterThan(65);
+    runRetirementSim.mockImplementation((i) => {
+      if (i.otherMonthly === 2_000 && i.otherStartAge === Math.max(plan.extraAge, 65)) return simResult(0.8);
+      if (i.otherMonthly === 2_000 && i.otherStartAge === plan.baseAge) return simResult(0.74);
+      return simResult(0.85);
+    });
+    const lever = (await buildLevers("t", "u", { overrides: {} }, 84, { mortgages: [m] })).find((l) => l.key === "mortgage-extra")!;
+    expect(lever).toMatchObject({ label: "Pay $300 extra on the mortgage", successRate: 90, delta: 6, detail: `Paid off at ${plan.extraAge}, not ${plan.baseAge}.` });
+  });
+
+  it("has no mortgage lever when the mortgage is paid off before retirement", () => {
+    expect(mortgageLever(BASE_INPUTS, { balance: 50_000, apr: 6.5, payment: 2_000 }, 300)).toBeNull();
+    expect(mortgageLever({ ...BASE_INPUTS, otherMonthly: 500 }, { balance: 330_000, apr: 6.5, payment: 2_000 }, 300)).toBeNull();
+  });
+
+  it("states what drawing Roth before 401(k)s does to the tax, from the year-by-year schedule", async () => {
+    const levers = await buildLevers("t", "u", { overrides: {} }, 85);
+    expect(levers.at(-1)).toEqual({ key: "roth-first", label: "Draw Roth IRAs before 401(k)s", successRate: null, delta: null, detail: "$41,000 more tax over retirement." });
+    expect(buildRetirementSchedule.mock.calls.at(-1)![2]).toMatchObject({ order: ["taxable", "roth", "deferred", "hsa"] });
+    buildRetirementSchedule.mockImplementation(async () => schedule(100_000, { deferred: 100_000, roth: 0 }));
+    expect((await buildLevers("t", "u", { overrides: {} }, 85)).some((l) => l.key === "roth-first")).toBe(false);
+  });
+
+  it("drops only a lever whose run fails", async () => {
+    runRetirementSim.mockImplementation((i) => {
+      if (i.retirementAge === 68) throw new Error("boom");
+      return simResult(0.85);
+    });
+    const keys = (await buildLevers("t", "u", { overrides: {} }, 85)).map((l) => l.key);
+    expect(keys).toEqual(["retire-earlier", "spend-less", "roth-first"]);
+  });
+});

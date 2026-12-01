@@ -8,6 +8,8 @@
 // Types & constants
 // ---------------------------------------------------------------------------
 
+import { ruleValueIn, rules } from "../lib/financial-rules.js";
+
 export type FilingStatus =
   | "single"
   | "married_joint"
@@ -22,25 +24,34 @@ export const FILING_STATUSES: FilingStatus[] = [
 ];
 
 export const TAX_YEAR = 2025;
-export const DEFERRED_401K_LIMIT = 23_500;
+/** The 2025 elective deferral limit (the rules' tax-year 2025 figure; financial-rules.ts holds it). */
+export const DEFERRED_401K_LIMIT = ruleValueIn('401k.elective_deferral', TAX_YEAR);
 export const RULE_OF_55 = 55;
 export const PENALTY_FREE_AGE = 59.5;
 export const HSA_NONMEDICAL_AGE = 65;
-export const RMD_AGE = 73;
+export const RMD_AGE = rules().get('retirement.rmd').age;
+
+/** The age required minimum distributions begin (SECURE 2.0): 73 for those born 1951 to 1959, 75 for 1960 or later. */
+export function rmdStartAge(birthYear: number): number {
+  const r = rules().get('retirement.rmd');
+  return birthYear >= 1960 ? r.ageIfBornFrom1960 : r.age;
+}
+
+
+/** The Uniform Lifetime divisor at an age: a year's minimum is the prior year-end balance divided by it. */
+export function rmdDivisor(age: number): number {
+  const table = rules().get('retirement.rmd').uniformLifetimeFrom72;
+  const i = Math.min(table.length - 1, Math.max(0, Math.floor(age) - 72));
+  return table[i]!;
+}
 
 // ---------------------------------------------------------------------------
 // Standard deduction (2025)
 // ---------------------------------------------------------------------------
 
-const STANDARD_DEDUCTION: Record<FilingStatus, number> = {
-  single: 15_000,
-  married_joint: 30_000,
-  married_separate: 15_000,
-  head_of_household: 22_500,
-};
 
 export function standardDeduction(fs: FilingStatus): number {
-  return STANDARD_DEDUCTION[fs];
+  return rules().get('tax.standard_deduction')[fs];
 }
 
 // ---------------------------------------------------------------------------
@@ -51,49 +62,14 @@ export function standardDeduction(fs: FilingStatus): number {
 
 type Bracket = [rate: number, upperBoundary: number];
 
-const ORDINARY_BRACKETS: Record<FilingStatus, Bracket[]> = {
-  single: [
-    [0.10,  11_925],
-    [0.12,  48_475],
-    [0.22, 103_350],
-    [0.24, 197_300],
-    [0.32, 250_525],
-    [0.35, 626_350],
-    [0.37, Infinity],
-  ],
-  married_joint: [
-    [0.10,  23_850],
-    [0.12,  96_950],
-    [0.22, 206_700],
-    [0.24, 394_600],
-    [0.32, 501_050],
-    [0.35, 751_600],
-    [0.37, Infinity],
-  ],
-  married_separate: [
-    // Same as single through 32%, then 35% to $375,800
-    [0.10,  11_925],
-    [0.12,  48_475],
-    [0.22, 103_350],
-    [0.24, 197_300],
-    [0.32, 250_525],
-    [0.35, 375_800],
-    [0.37, Infinity],
-  ],
-  head_of_household: [
-    [0.10,  17_000],
-    [0.12,  64_850],
-    [0.22, 103_350],
-    [0.24, 197_300],
-    [0.32, 250_500],
-    [0.35, 626_350],
-    [0.37, Infinity],
-  ],
-};
+/** The ordinary brackets from the rules (financial-rules.ts), a null upper bound read as no bound. */
+function ordinaryBrackets(fs: FilingStatus): Bracket[] {
+  return rules().get('tax.ordinary_brackets')[fs].map(([rate, upper]) => [rate, upper ?? Infinity] as Bracket);
+}
 
 export function ordinaryTax(taxableOrdinary: number, fs: FilingStatus): number {
   if (taxableOrdinary <= 0) return 0;
-  const brackets = ORDINARY_BRACKETS[fs];
+  const brackets = ordinaryBrackets(fs);
   let tax = 0;
   let prev = 0;
   let remaining = taxableOrdinary;
@@ -109,29 +85,41 @@ export function ordinaryTax(taxableOrdinary: number, fs: FilingStatus): number {
 }
 
 // ---------------------------------------------------------------------------
+// Take-home pay estimate (2025)
+// ---------------------------------------------------------------------------
+
+
+/**
+ * A year's gross wages less federal income tax (standard deduction, the
+ * brackets above) and FICA (6.2% Social Security to the wage base, 1.45%
+ * Medicare). The take-home fallback for a household with no paychecks on file
+ * (lib/path-context.ts). A planning estimate, so it overstates take-home pay:
+ * no state or local tax, no additional Medicare tax, and no pre-tax payroll
+ * deductions (health premiums), and no retirement deferral unless one is
+ * passed. A joint income is taxed for Social Security as if one person earned it.
+ *
+ * `preTaxDeferral` is a year's workplace plan contribution: it leaves pay
+ * before income tax (not before FICA), so it is out of take-home pay and out
+ * of taxable income.
+ */
+export function estimatedAfterTaxIncome(gross: number, fs: FilingStatus, preTaxDeferral = 0): number {
+  if (gross <= 0) return 0;
+  const deferral = Math.min(Math.max(preTaxDeferral, 0), gross);
+  const incomeTax = ordinaryTax(gross - deferral - standardDeduction(fs), fs);
+  const fica = 0.062 * Math.min(gross, rules().get('tax.ss_wage_base')) + 0.0145 * gross;
+  return gross - deferral - incomeTax - fica;
+}
+
+// ---------------------------------------------------------------------------
 // Long-term capital gains (LTCG) brackets (2025)
 // Income thresholds are taxable-income levels (ordinary + LTCG stacked).
 // ---------------------------------------------------------------------------
 
-/** Upper boundary of the 0% LTCG band (taxable income level). */
-const LTCG_0_CEILING: Record<FilingStatus, number> = {
-  single:            48_350,
-  married_joint:     96_700,
-  married_separate:  48_350,
-  head_of_household: 64_750,
-};
 
-/** Upper boundary of the 15% LTCG band (taxable income level). */
-const LTCG_15_CEILING: Record<FilingStatus, number> = {
-  single:            533_400,
-  married_joint:     600_050,
-  married_separate:  300_000,
-  head_of_household: 566_700,
-};
 
 /** Maximum additional ordinary taxable income that can be offset against 0% LTCG. */
 export function zeroLtcgCeiling(ordinaryTaxable: number, fs: FilingStatus): number {
-  return Math.max(0, LTCG_0_CEILING[fs] - ordinaryTaxable);
+  return Math.max(0, rules().get('tax.ltcg_0_ceiling')[fs] - ordinaryTaxable);
 }
 
 /**
@@ -145,8 +133,8 @@ export function ltcgTax(
   fs: FilingStatus,
 ): number {
   if (gain <= 0) return 0;
-  const c0 = LTCG_0_CEILING[fs];
-  const c15 = LTCG_15_CEILING[fs];
+  const c0 = rules().get('tax.ltcg_0_ceiling')[fs];
+  const c15 = rules().get('tax.ltcg_15_ceiling')[fs];
 
   // Amount of gain in the 0% band
   const in0 = Math.max(0, Math.min(c0 - ordinaryTaxable, gain));
@@ -166,12 +154,6 @@ export function ltcgTax(
  * Thresholds: [base, second] of provisional income above which SS becomes taxable.
  * married_separate is treated as always taxable at 85% cap (base = 0, second = 0).
  */
-const SS_THRESHOLDS: Record<FilingStatus, [base: number, second: number]> = {
-  single:            [25_000, 34_000],
-  married_joint:     [32_000, 44_000],
-  head_of_household: [25_000, 34_000],
-  married_separate:  [0,      0],
-};
 
 /**
  * Returns the taxable portion of Social Security benefits.
@@ -184,7 +166,7 @@ export function taxableSocialSecurity(
   fs: FilingStatus,
 ): number {
   if (ssBenefit <= 0) return 0;
-  const [base, second] = SS_THRESHOLDS[fs];
+  const [base, second] = rules().get('tax.ss_taxation_thresholds')[fs] as [number, number];
   const provisional = otherOrdinaryIncome + 0.5 * ssBenefit;
 
   // married_separate: thresholds are 0/0 — falls immediately into 85% territory
@@ -221,7 +203,7 @@ export function rothConversionRoom(
   fs: FilingStatus,
   bracketTopPct: 10 | 12 | 22 | 24 | 32 | 35,
 ): number {
-  const brackets = ORDINARY_BRACKETS[fs];
+  const brackets = ordinaryBrackets(fs);
   const rateTarget = bracketTopPct / 100;
   const bracket = brackets.find(([rate]) => rate === rateTarget);
   if (!bracket) return 0;

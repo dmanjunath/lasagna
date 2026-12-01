@@ -110,6 +110,36 @@ export const env = {
   get LLM_DEV_SPEND_CAP_USD() {
     return parseFloat(optional("LLM_DEV_SPEND_CAP_USD", "2"));
   },
+  // The plan writer as a tool-using agent (lib/plan-agent.ts): "on" or "off".
+  // Off, the Default and scenario writes make today's one call with no tools.
+  get PLAN_WRITER_AGENT() {
+    return optional("PLAN_WRITER_AGENT", "off") === "on";
+  },
+  // How the plan uses the agent's suggestions: "apply-then-tell" (the default)
+  // writes the plan as if each pending one were approved and marks it as a
+  // guess; "ask-first" writes the plan on the data as it is.
+  get SUGGESTIONS_MODE() {
+    return optional("SUGGESTIONS_MODE", "apply-then-tell") === "ask-first" ? ("ask-first" as const) : ("apply-then-tell" as const);
+  },
+  // The suggestions job (lib/suggestions-job.ts): "on" runs it from
+  // POST /cron/suggestions and, without CRON_EXTERNAL, the local schedule.
+  // Off by default: the endpoint answers { off: true } and nothing runs.
+  get SUGGESTIONS_JOB() {
+    return optional("SUGGESTIONS_JOB", "off") === "on";
+  },
+  // The suggestions job's spend in one run, USD: no household is claimed
+  // once the run has spent it (each household is capped at $0.15 on its own).
+  get SUGGESTIONS_RUN_CAP_USD() {
+    const n = parseFloat(optional("SUGGESTIONS_RUN_CAP_USD", "5"));
+    return Number.isFinite(n) && n > 0 ? n : 5;
+  },
+  // Development only: "claude-cli" runs the plan writer agent through the
+  // developer's own Claude Code CLI (lib/dev/plan-agent-claude-cli.ts) instead
+  // of OpenRouter. Anything else, or any production process, is "openrouter".
+  get PLAN_LLM_PROVIDER() {
+    const devProcess = process.env.NODE_ENV !== "production" && !process.env.K_SERVICE;
+    return devProcess && optional("PLAN_LLM_PROVIDER", "openrouter") === "claude-cli" ? ("claude-cli" as const) : ("openrouter" as const);
+  },
   get STRIPE_SECRET_KEY() {
     return optional("STRIPE_SECRET_KEY", "");
   },

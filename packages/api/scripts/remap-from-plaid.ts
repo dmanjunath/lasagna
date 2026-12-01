@@ -2,7 +2,9 @@
  * Remap auto-categorised transactions using stored Plaid category fields.
  *
  * For every row where category_source='auto' AND plaid_category_primary IS NOT NULL,
- * recompute the category via mapCategory + tenant taxonomy and update only when
+ * recompute the category via autoCategoryKey (the Plaid mapping, with a payment
+ * arriving on a card or loan kept a transfer, as sync files it) + tenant
+ * taxonomy and update only when
  * the resolved categoryId differs from the current one.
  *
  * Usage:
@@ -22,8 +24,8 @@ if (!process.env.DATABASE_URL) {
   process.exit(1);
 }
 
-import { createDb, transactions, tenants, eq, and, sql } from "@lasagna/core";
-import { mapCategory } from "../src/lib/transaction-sync.js";
+import { createDb, transactions, accounts, tenants, eq, and, sql } from "@lasagna/core";
+import { autoCategoryKey } from "../src/lib/transaction-sync.js";
 import { loadTaxonomy, resolveCategoryId } from "../src/lib/taxonomy.js";
 
 const { values: args } = parseArgs({
@@ -49,8 +51,13 @@ async function remapTenant(tenantId: string): Promise<void> {
       categoryId: transactions.categoryId,
       plaidCategoryPrimary: transactions.plaidCategoryPrimary,
       plaidCategoryDetailed: transactions.plaidCategoryDetailed,
+      name: transactions.name,
+      merchantName: transactions.merchantName,
+      amount: transactions.amount,
+      accountType: accounts.type,
     })
     .from(transactions)
+    .innerJoin(accounts, eq(accounts.id, transactions.accountId))
     .where(
       and(
         eq(transactions.tenantId, tenantId),
@@ -69,7 +76,7 @@ async function remapTenant(tenantId: string): Promise<void> {
   const updates: Array<{ id: string; newCategoryId: string }> = [];
 
   for (const row of rows) {
-    const newKey = mapCategory({
+    const newKey = autoCategoryKey(row, {
       primary: row.plaidCategoryPrimary ?? undefined,
       detailed: row.plaidCategoryDetailed ?? undefined,
     });

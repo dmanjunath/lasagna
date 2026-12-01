@@ -336,6 +336,47 @@ export function solveMonthlySavings(
   return { monthlySavings: hi * SOLVE_STEP, successRate: hiPct, runs };
 }
 
+/**
+ * The journey's stage 5: the lowest WHOLE percent of gross monthly income that,
+ * saved every month, puts the simulation at or above `TARGET_SUCCESS`.
+ *
+ * A bisection over 1..100 on the same engine and the same `successPct` as
+ * `solveMonthlySavings`, so the answer is a percent we ran and saw clear the
+ * threshold. Searching integers and keeping the smallest that clears is the
+ * continuous answer rounded up. Floored at 1 so the stage never says "0%".
+ * Null with no income, or when even 100% falls short: there is then no honest
+ * percent to name, and the caller falls back to its default.
+ *
+ * The percent is the user's OWN share. The employer match (`matchPct`, the same
+ * profile figure `deriveSimInputs` adds to savings) goes into the simulation on
+ * top of it, so X compares like for like with the measured savings rate, which
+ * never sees the match.
+ */
+export function solveSavingsRatePct(
+  inputs: SimInputs,
+  monthlyIncome: number,
+  matchPct = 0,
+): { pct: number | null; runs: number } {
+  if (!(monthlyIncome > 0)) return { pct: null, runs: 0 };
+  const clears = (pct: number) =>
+    successPct(inputs, (monthlyIncome * (pct + matchPct)) / 100) >= TARGET_SUCCESS;
+
+  let runs = 1;
+  if (!clears(100)) return { pct: null, runs };
+  runs++;
+  if (clears(1)) return { pct: 1, runs };
+
+  let lo = 1;
+  let hi = 100;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    runs++;
+    if (clears(mid)) hi = mid;
+    else lo = mid;
+  }
+  return { pct: hi, runs };
+}
+
 // One readiness read per set of inputs, held in process.
 //
 // The path endpoint builds the path on every request, and a Monte Carlo is

@@ -27,6 +27,8 @@ export interface TxnFilter {
   excluded?: boolean;
   recurring?: boolean;
   source?: TxnSource;
+  /** Only rows with a pending suggestion from the plan writer (7g), or only rows without one. */
+  hasSuggestion?: boolean;
 }
 
 const KINDS: TxnKind[] = ["all", "in", "out", "transfer"];
@@ -106,7 +108,7 @@ export function parseTxnFilter(f: any): Parsed {
     return { error: "amountMin must be <= amountMax" };
   }
 
-  for (const key of ["pending", "excluded", "recurring"] as const) {
+  for (const key of ["pending", "excluded", "recurring", "hasSuggestion"] as const) {
     const r = bool(f[key], key);
     if ("error" in r) return r;
     if (r.ok !== undefined) out[key] = r.ok;
@@ -152,6 +154,7 @@ export function parseTxnFilterQuery(
     excluded: get("excluded"),
     recurring: get("recurring"),
     source: get("source"),
+    hasSuggestion: get("hasSuggestion"),
   });
 }
 
@@ -217,6 +220,11 @@ export async function txnFilterConditions(tenantId: string, f: TxnFilter): Promi
   if (f.excluded === false) out.push(sql`${transactions.excludedAt} is null`);
   if (f.source === "bank") out.push(sql`${transactions.source} = 'plaid'`);
   if (f.source === "manual") out.push(sql`${transactions.source} <> 'plaid'`);
+
+  if (f.hasSuggestion != null) {
+    const pending = sql`exists (select 1 from plan_suggestion_items i join plan_suggestions s on s.id = i.suggestion_id where i.tenant_id = ${transactions.tenantId} and i.entity_id = ${transactions.id} and i.status = 'pending' and s.entity = 'transaction')`;
+    out.push(f.hasSuggestion ? pending : sql`not ${pending}`);
+  }
 
   if (f.recurring != null) {
     // A transaction is recurring when an active detected series has its

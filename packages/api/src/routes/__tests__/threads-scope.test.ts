@@ -27,6 +27,7 @@ vi.mock("@lasagna/core", () => ({
     id: "financialPlans.id",
     tenantId: "financialPlans.tenantId",
     userId: "financialPlans.userId",
+    kind: "financialPlans.kind",
     status: "financialPlans.status",
   },
   messages: {
@@ -66,6 +67,7 @@ interface PlanRow {
   tenantId: string;
   userId: string;
   status: string;
+  kind?: string;
 }
 let planTable: PlanRow[] = [];
 
@@ -108,6 +110,7 @@ function matchPlans(where: unknown): PlanRow[] {
     if ("financialPlans.id" in eqs && row.id !== eqs["financialPlans.id"]) return false;
     if ("financialPlans.tenantId" in eqs && row.tenantId !== eqs["financialPlans.tenantId"]) return false;
     if ("financialPlans.userId" in eqs && row.userId !== eqs["financialPlans.userId"]) return false;
+    if ("financialPlans.kind" in eqs && (row.kind ?? "retirement") !== eqs["financialPlans.kind"]) return false;
     if (nes["financialPlans.status"] != null && row.status === nes["financialPlans.status"]) return false;
     return true;
   });
@@ -224,6 +227,17 @@ describe("POST /api/threads with financialPlanId", () => {
 
   it("404s (no insert) when linking another user's plan in the same tenant", async () => {
     planTable = [{ id: planUuid, tenantId: "tenant-1", userId: "user-b", status: "draft" }];
+    const res = await appWithSession(userA).request("/api/threads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ financialPlanId: planUuid }),
+    });
+    expect(res.status).toBe(404);
+    expect(threadInsertValues).not.toHaveBeenCalled();
+  });
+
+  it("404s (no insert) when linking the household's financial plan", async () => {
+    planTable = [{ id: planUuid, tenantId: "tenant-1", userId: "user-a", status: "active", kind: "financial" }];
     const res = await appWithSession(userA).request("/api/threads", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

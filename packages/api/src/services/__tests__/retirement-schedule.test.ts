@@ -348,3 +348,99 @@ describe("earmarked accounts (529/custodial)", () => {
     expect(taxableIds).toEqual(["brk", "kid529"]);
   });
 });
+
+describe("required minimum distributions", () => {
+  // Born 1965 (TAX_YEAR 2025 - 60): RMDs start at 75 (SECURE 2.0). Social
+  // Security alone covers spending, so before 75 nothing is drawn, and from 75
+  // the IRS minimum still comes out of the 401(k), is taxed, and what is left
+  // after tax goes into the taxable account.
+  const covered: ScheduleInputs = {
+    ...base,
+    currentAge: 60, retirementAge: 67, planThroughAge: 90,
+    accounts: [
+      { id: "brk", name: "Brokerage", bucket: "taxable", kind: "investment", balance: 100_000 },
+      { id: "401k", name: "401(k)", bucket: "deferred", kind: "investment", balance: 2_000_000 },
+    ],
+    monthlySavings: 0, monthlySpend: 3_000, ssMonthly: 4_000, ssClaimAge: 67,
+  };
+
+  it("takes the IRS minimum from tax-deferred accounts from the RMD age, even when spending is covered", () => {
+    const { rows, flags } = runSchedule(covered);
+    for (const r of rows.filter((x) => x.phase === "retirement" && x.age < 75)) expect(r.portfolioWithdrawal).toBe(0);
+    const at75 = rows.find((r) => r.age === 75)!;
+    const k75 = at75.accounts.find((f) => f.id === "401k")!;
+    expect(k75.withdrawal).toBe(Math.round(k75.start / 24.6));
+    expect(at75.estimatedTax).toBeGreaterThan(0);
+    const at76 = rows.find((r) => r.age === 76)!;
+    const k76 = at76.accounts.find((f) => f.id === "401k")!;
+    expect(k76.withdrawal).toBe(Math.round(k76.start / 23.7));
+    // The chip's figure is the withdrawal the table shows.
+    expect(flags.rmd).toEqual({ firstAge: 75, firstAmount: k75.withdrawal });
+  });
+
+  it("reinvests what the minimum leaves after spending and tax in the taxable account, so the rows still tie out", () => {
+    const { rows } = runSchedule(covered);
+    for (const r of rows.filter((x) => x.age >= 75)) {
+      const brk = r.accounts.find((f) => f.id === "brk")!;
+      const gi = r.guaranteedIncome.socialSecurity + r.guaranteedIncome.rental + r.guaranteedIncome.other;
+      const netNeed = r.spendTarget - gi; // negative: the guaranteed-income surplus is reinvested too
+      expect(Math.abs(brk.contribution - (r.portfolioWithdrawal - r.estimatedTax - netNeed))).toBeLessThanOrEqual(1);
+      for (const f of r.accounts) expect(f.end).toBe(f.start + f.growth + f.contribution - f.withdrawal);
+      expect(r.shortfall).toBe(0);
+    }
+  });
+
+  it("reinvests guaranteed income beyond spending and its tax in the taxable account before the RMD age", () => {
+    const { rows } = runSchedule(covered);
+    const years = rows.filter((x) => x.age >= 67 && x.age < 75);
+    expect(years.length).toBeGreaterThan(0);
+    for (const r of years) {
+      const brk = r.accounts.find((f) => f.id === "brk")!;
+      const gi = r.guaranteedIncome.socialSecurity + r.guaranteedIncome.rental + r.guaranteedIncome.other;
+      expect(gi).toBeGreaterThan(r.spendTarget);
+      expect(r.portfolioWithdrawal).toBe(0);
+      expect(brk.contribution).toBeGreaterThan(0);
+      expect(Math.abs(brk.contribution - (gi - r.spendTarget - r.estimatedTax))).toBeLessThanOrEqual(1);
+      for (const f of r.accounts) expect(f.end).toBe(f.start + f.growth + f.contribution - f.withdrawal);
+      expect(r.totalPortfolio).toBe(r.accounts.reduce((sum, f) => sum + f.end, 0));
+    }
+  });
+
+  it("reinvests a guaranteed-income surplus even with no tax-deferred account", () => {
+    const { rows } = runSchedule({ ...covered, accounts: [] , buckets: { taxable: 0, deferred: 0, roth: 50_000, hsa: 0 } });
+    const r = rows.find((x) => x.age === 70)!;
+    const taxable = r.accounts.find((f) => f.bucket === "taxable")!;
+    expect(taxable.contribution).toBeGreaterThan(0);
+    expect(r.totalPortfolio).toBe(r.accounts.reduce((sum, f) => sum + f.end, 0));
+  });
+
+  it("counts the minimum toward spending when spending needs more than it", () => {
+    const { rows } = runSchedule({ ...covered, monthlySpend: 30_000 });
+    for (const r of rows.filter((x) => x.age >= 75 && x.shortfall === 0)) {
+      const k = r.accounts.find((f) => f.id === "401k")!;
+      const brk = r.accounts.find((f) => f.id === "brk")!;
+      expect(k.withdrawal).toBeGreaterThanOrEqual(Math.round(k.start / 24.6) - 1);
+      expect(brk.contribution).toBe(0);
+    }
+  });
+
+  it("reinvests into a new taxable line when there is no taxable account", () => {
+    const { rows } = runSchedule({ ...covered, accounts: [covered.accounts![1]] });
+    const at75 = rows.find((r) => r.age === 75)!;
+    const fresh = at75.accounts.find((f) => f.bucket === "taxable")!;
+    expect(fresh.contribution).toBeGreaterThan(0);
+    expect(at75.totalPortfolio).toBe(at75.accounts.reduce((s, f) => s + f.end, 0));
+  });
+});
+
+describe("runSchedule draw order (slice 7e, the withdrawal-order lever)", () => {
+  it("draws Roth before tax-deferred when told to, and taxable-first is the default", () => {
+    const later = { ...base, currentAge: 60, retirementAge: 62, buckets: { taxable: 20_000, deferred: 300_000, roth: 200_000, hsa: 0 } };
+    const first = later.retirementAge;
+    const plain = runSchedule(later).rows.find((r) => r.age === first + 2)!;
+    const rothFirst = runSchedule({ ...later, order: ["taxable", "roth", "deferred", "hsa"] }).rows.find((r) => r.age === first + 2)!;
+    // Taxable runs out first either way. Then the default draws the 401(k)s, the other order the Roth.
+    expect(plain.buckets.deferred.withdrawal).toBeGreaterThan(0);
+    expect(rothFirst.buckets.roth.withdrawal).toBeGreaterThan(plain.buckets.roth.withdrawal);
+  });
+});

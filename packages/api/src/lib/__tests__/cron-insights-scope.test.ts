@@ -53,9 +53,25 @@ vi.mock("../spend-cuts.js", () => ({
   generateSpendCuts: (id: string) => generateSpendCuts(id),
 }));
 vi.mock("../billing.js", () => ({ resolveTenantPlan: async () => "free" }));
+const runRequestedRefreshes = vi.fn(async (_stopAt?: number, _planStopAt?: number) => ({ succeeded: 0, failed: 0, deferred: 0 }));
 vi.mock("../actions-refresh.js", () => ({
   DUE_SLACK_MS: 4 * 60 * 60 * 1000,
-  runRequestedRefreshes: async () => ({ succeeded: 0, failed: 0, deferred: 0 }),
+  runRequestedRefreshes: (stopAt?: number, planStopAt?: number) => runRequestedRefreshes(stopAt, planStopAt),
+}));
+const order: string[] = [];
+const runCardChecks = vi.fn(async (id: string) => {
+  order.push(`cards:${id}`);
+  return 0;
+});
+vi.mock("../card-carry-check.js", () => ({
+  runCardChecks: (id: string) => runCardChecks(id),
+}));
+const writeSystemPlanIfDue = vi.fn(async (id: string, _stopAt?: number) => {
+  order.push(`plan:${id}`);
+  return "written";
+});
+vi.mock("../financial-plan-writer.js", () => ({
+  writeSystemPlanIfDue: (id: string, stopAt?: number) => writeSystemPlanIfDue(id, stopAt),
 }));
 
 import { PgDialect, accounts, users } from "@lasagna/core";
@@ -67,8 +83,17 @@ function whereSql() {
 }
 
 beforeEach(() => {
-  generateInsights.mockClear();
+  // Reset, not clear: a test that swaps an implementation must not leak it.
+  generateInsights.mockReset();
+  generateInsights.mockImplementation(async (id: string) => {
+    order.push(`insights:${id}`);
+    return 1;
+  });
   generateSpendCuts.mockClear();
+  runCardChecks.mockClear();
+  writeSystemPlanIfDue.mockClear();
+  runRequestedRefreshes.mockClear();
+  order.length = 0;
   tenantRows = [{ id: "t1" }, { id: "t2" }];
 });
 
@@ -141,5 +166,76 @@ describe("the cadence: every 3 days, or daily for someone here in the last day",
     await runDailyInsights();
     expect(generateSpendCuts).toHaveBeenCalledTimes(2);
     expect(generateSpendCuts).toHaveBeenCalledWith("t1");
+  });
+});
+
+describe("the card balance check runs before actions", () => {
+  it("checks each household's cards right before that household's actions", async () => {
+    await runDailyInsights();
+    for (const id of ["t1", "t2"]) {
+      const cards = order.indexOf(`cards:${id}`);
+      expect(cards).toBeGreaterThanOrEqual(0);
+      expect(cards).toBeLessThan(order.indexOf(`insights:${id}`));
+    }
+  });
+
+  it("does not hold every household's actions behind every household's checks", async () => {
+    // Five households: the run takes four at a time, so t5 waits for the first
+    // batch. Its checks must not run before the first batch's actions.
+    tenantRows = ["t1", "t2", "t3", "t4", "t5"].map((id) => ({ id }));
+    await runDailyInsights();
+    expect(order.indexOf("insights:t1")).toBeLessThan(order.indexOf("cards:t5"));
+  });
+
+  it("a failed check never stops the actions", async () => {
+    runCardChecks.mockRejectedValueOnce(new Error("model down"));
+    const res = await runDailyInsights();
+    expect(generateInsights).toHaveBeenCalledTimes(2);
+    expect(res.succeeded).toBe(2);
+  });
+
+  it("checks nobody when the predicate matches nobody", async () => {
+    tenantRows = [];
+    await runDailyInsights();
+    expect(runCardChecks).not.toHaveBeenCalled();
+  });
+});
+
+describe("the system plan is written between the card checks and the actions", () => {
+  it("runs each household's plan after its card checks and before its actions", async () => {
+    await runDailyInsights();
+    for (const id of ["t1", "t2"]) {
+      expect(order.indexOf(`cards:${id}`)).toBeLessThan(order.indexOf(`plan:${id}`));
+      expect(order.indexOf(`plan:${id}`)).toBeLessThan(order.indexOf(`insights:${id}`));
+    }
+  });
+
+  it("gives plan writing its own budget, 15 minutes from the start of the run, for both passes", async () => {
+    const started = Date.now();
+    await runDailyInsights();
+    const stopAt = writeSystemPlanIfDue.mock.calls[0][1]!;
+    expect(stopAt - started).toBeGreaterThanOrEqual(15 * 60 * 1000 - 1000);
+    expect(stopAt - started).toBeLessThanOrEqual(15 * 60 * 1000 + 1000);
+    expect(runRequestedRefreshes.mock.calls[0][1]).toBe(stopAt);
+  });
+
+  it("counts the cadence pass's plan outcomes, a thrown write as failed", async () => {
+    writeSystemPlanIfDue.mockRejectedValueOnce(new Error("db down"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await runDailyInsights();
+      expect(log).toHaveBeenCalledWith("[Cron] Financial plans: 1 failed, 1 written");
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it("a failed plan never stops the actions", async () => {
+    writeSystemPlanIfDue.mockRejectedValueOnce(new Error("db down"));
+    const res = await runDailyInsights();
+    expect(generateInsights).toHaveBeenCalledTimes(2);
+    expect(res.succeeded).toBe(2);
   });
 });

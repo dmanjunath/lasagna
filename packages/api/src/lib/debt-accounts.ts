@@ -2,6 +2,31 @@ import { eq, desc, and, sql, accounts, balanceSnapshots, parseLoanMetadata } fro
 import { db } from "./db.js";
 
 /**
+ * The daily card check's answer (lib/card-carry-check.ts), stored on the
+ * account. Null on a card never checked, on a check that failed, and on every
+ * loan.
+ */
+export const CARRY_STATUSES = ["pays-in-full", "carries-balance", "not-sure"] as const;
+export type CarryStatus = (typeof CARRY_STATUSES)[number];
+
+/** A stored value, narrowed. Anything this code did not write reads as never checked. */
+export function asCarryStatus(value: string | null | undefined): CarryStatus | null {
+  return (CARRY_STATUSES as readonly string[]).includes(value ?? "") ? (value as CarryStatus) : null;
+}
+
+/**
+ * `carry_reason` on a row the user answered themselves ("I carry a balance on
+ * this card", in the card details form). The card check never writes it and
+ * never overwrites a row that carries it (lib/card-carry-check.ts).
+ */
+export const USER_CARRY_REASON = "user";
+
+/** Whether a stored carry answer is the user's own "I carry a balance". */
+export function isUserCarry(status: string | null | undefined, reason: string | null | undefined): boolean {
+  return asCarryStatus(status) === "carries-balance" && reason === USER_CARRY_REASON;
+}
+
+/**
  * One credit/loan account with its rate and payment resolved. `apr` is the
  * single source of truth for a per-account rate: both the debt page and the
  * priority ladder read it, so they can never disagree about the same account.
@@ -52,6 +77,18 @@ export interface DebtAccount {
    * a transactor regardless of what sync knows. Credit cards only.
    */
   paidInFullMonthly: boolean;
+  /**
+   * The card check's answer, read only where the user flag and the statement
+   * fields leave the question open. Optional so a hand-built fixture without it
+   * reads as never checked.
+   */
+  carryStatus?: CarryStatus | null;
+  /**
+   * The user said "I carry a balance on this card". Ranks below their own
+   * paid-in-full answer and above everything else. Optional for the same
+   * reason as carryStatus.
+   */
+  carryByUser?: boolean;
 }
 
 /**
@@ -103,11 +140,22 @@ export function statementPaidInFull(
  */
 export type DebtBehaviour = "clears-monthly" | "revolving" | "unknown-behaviour";
 
-export function debtBehaviour(account: DebtAccount): DebtBehaviour {
+/** What `debtBehaviour` reads. A narrower shape than DebtAccount so the insights engine can pass its own rows. */
+export type CardFacts = Pick<
+  DebtAccount,
+  "type" | "paidInFullMonthly" | "lastStatementBalance" | "lastPaymentAmount" | "carryStatus" | "carryByUser"
+>;
+
+export function debtBehaviour(account: CardFacts): DebtBehaviour {
   // A loan has no statement cycle to clear. It carries, by construction.
   if (account.type !== "credit") return "revolving";
   // A manual designation is the fallback when the bank reports no statement data.
   if (account.paidInFullMonthly) return "clears-monthly";
+  // The user's own "I carry a balance" (the card details form). Their word
+  // outranks the bank's statement fields and the card check, and only their
+  // paid-in-full answer outranks it. A card with no rate is then planned at
+  // the assumed rate, as any payoff card with no rate is.
+  if (account.carryByUser) return "revolving";
   if (statementPaidInFull(account.lastStatementBalance, account.lastPaymentAmount))
     return "clears-monthly";
   // A statement owing with a payment against it that did not cover it is the
@@ -115,6 +163,11 @@ export function debtBehaviour(account: DebtAccount): DebtBehaviour {
   // the bank reports.
   if (account.lastStatementBalance != null && account.lastPaymentAmount != null)
     return "revolving";
+  // The gap the card check fills, read from the card's own transactions. Below
+  // the user and the bank on purpose: it is a model's reading of the evidence,
+  // and both of those are the evidence.
+  if (account.carryStatus === "pays-in-full") return "clears-monthly";
+  if (account.carryStatus === "carries-balance") return "revolving";
   return "unknown-behaviour";
 }
 
@@ -140,11 +193,31 @@ export function creditCardPaysInFull(account: DebtAccount): boolean {
  */
 export type PayoffStanding = "payoff" | "clears-monthly" | "needs-rate";
 
-export function payoffStanding(account: DebtAccount): PayoffStanding {
+export function payoffStanding(account: CardFacts & Pick<DebtAccount, "apr">): PayoffStanding {
   const behaviour = debtBehaviour(account);
   if (behaviour === "clears-monthly") return "clears-monthly";
-  if (behaviour === "unknown-behaviour" && account.apr == null) return "needs-rate";
+  // A card the check looked at and could not call is off the plan whatever its
+  // rate: ranking it would be the same guess a missing rate is.
+  if (behaviour === "unknown-behaviour" && (account.apr == null || account.carryStatus === "not-sure"))
+    return "needs-rate";
   return "payoff";
+}
+
+/**
+ * Why a `needs-rate` debt is off the plan, so no surface describes a card with a
+ * rate on file as missing one.
+ *
+ *  - `no-rate` — never checked (or not decided by the check) and no rate on file.
+ *  - `unknown-carry` — the card check could not tell whether it carries a
+ *    balance. Adding a rate does not move it, so this wins even with no rate.
+ *
+ * Null for every debt that is not `needs-rate`.
+ */
+export type NeedsRateReason = "no-rate" | "unknown-carry";
+
+export function needsRateReason(account: CardFacts & Pick<DebtAccount, "apr">): NeedsRateReason | null {
+  if (payoffStanding(account) !== "needs-rate") return null;
+  return account.carryStatus === "not-sure" ? "unknown-carry" : "no-rate";
 }
 
 /**
@@ -155,7 +228,10 @@ export function payoffStanding(account: DebtAccount): PayoffStanding {
  * expensive. So each debt carries a plain label and, when the plan leaves it
  * out, the instruction itself.
  */
-export function payoffPlanForChat(standing: PayoffStanding): {
+export function payoffPlanForChat(
+  standing: PayoffStanding,
+  reason: NeedsRateReason | null = null,
+): {
   payoffPlan: string;
   guidance: string | null;
 } {
@@ -163,6 +239,13 @@ export function payoffPlanForChat(standing: PayoffStanding): {
     return {
       payoffPlan: "clears every month, costs no interest",
       guidance: "Costs no interest because it clears every month. Never a payoff priority.",
+    };
+  }
+  if (standing === "needs-rate" && reason === "unknown-carry") {
+    return {
+      payoffPlan: "not sure it carries a balance",
+      guidance:
+        "We could not tell whether this card carries a balance from month to month, so it is not in the payoff plan. Do not call it expensive, cheap, or a priority, and do not guess whether it carries a balance. If it has a rate, do not say the rate is missing. Tell the user to use Add details for this card on the Debt page.",
     };
   }
   if (standing === "needs-rate") {
@@ -384,6 +467,9 @@ export async function resolveDebtAccounts(tenantId: string): Promise<DebtAccount
         lastStatementBalance,
         lastPaymentAmount,
         paidInFullMonthly: acct.paidInFullMonthly,
+        // Credit cards only: a loan never carries a card check's answer.
+        carryStatus: acct.type === "credit" ? asCarryStatus(acct.carryStatus) : null,
+        carryByUser: acct.type === "credit" && isUserCarry(acct.carryStatus, acct.carryReason),
       };
     }),
   );

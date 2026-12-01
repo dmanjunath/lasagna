@@ -28,6 +28,7 @@ import {
 } from "./pii-scrubber.js";
 import { actualLlmCostUsd, logLlmUsage, type LlmSource } from "./activity.js";
 import { assertLlmSpendUnderCap, recordLlmSpend } from "./llm-spend.js";
+import { runClaudeCli, type ClaudeCliCall, type ClaudeCliResult } from "./dev/claude-cli.js";
 
 /** Who the call is for; pass a prebuilt aliasMap to avoid a per-call DB read. */
 export interface LlmAnonContext {
@@ -54,6 +55,8 @@ export interface LlmAnonContext {
    *    into ordinary prose and doubles the noun ("your Auto Loan loan").
    */
   descrubOutput?: boolean;
+  /** False: no activity_events row (a script run with no database). The spend is still metered. Default true. */
+  logUsage?: boolean;
 }
 
 type GenerateTextOpts = Parameters<typeof generateText>[0];
@@ -85,6 +88,25 @@ function scrubOpts<T extends { system?: unknown; prompt?: unknown; messages?: un
 }
 
 /**
+ * Tools as the model sees them: schema only, no `execute`.
+ *
+ * The SDK runs every tool that carries `execute` inside its own step, and the
+ * callers (chat, freeform) run their own loop that executes each call again
+ * and scrubs the result before sending it. With `execute` attached every tool
+ * ran twice, and the SDK's run was never scrubbed. Stripping it here leaves the
+ * caller's loop as the only place a tool runs.
+ */
+function schemaOnly(tools: GenerateTextOpts["tools"]): GenerateTextOpts["tools"] {
+  if (!tools) return tools;
+  return Object.fromEntries(
+    Object.entries(tools).map(([name, t]) => {
+      const { execute: _execute, ...rest } = t as typeof t & { execute?: unknown };
+      return [name, rest];
+    }),
+  ) as GenerateTextOpts["tools"];
+}
+
+/**
  * The provider slug actually used, for the usage row.
  *
  * Read off the model the caller built rather than re-derived from a tier name,
@@ -110,7 +132,7 @@ export async function llmGenerateText(
   let usage: Awaited<ReturnType<typeof generateText>>["usage"] | undefined;
   let costUsd: number | undefined;
   try {
-    const result = await generateText(scrubOpts(opts, map) as GenerateTextOpts);
+    const result = await generateText({ ...scrubOpts(opts, map), tools: schemaOnly(opts.tools) } as GenerateTextOpts);
     usage = result.usage;
     costUsd = actualLlmCostUsd(result.providerMetadata);
     return {
@@ -133,6 +155,7 @@ export async function llmGenerateText(
       inputTokens: usage?.inputTokens,
       outputTokens: usage?.outputTokens,
       costUsd,
+      persist: anon.logUsage !== false,
     });
     recordLlmSpend({
       source: anon.source,
@@ -155,6 +178,9 @@ export async function llmGenerateObject<T>(
     messages?: GenerateTextOpts["messages"];
     temperature?: number;
     maxOutputTokens?: number;
+    /** Passed through to the SDK: a caller that must answer in time aborts here. */
+    abortSignal?: AbortSignal;
+    maxRetries?: number;
   },
 ): Promise<{ object: T; usage?: { inputTokens?: number; outputTokens?: number }; costUsd?: number }> {
   assertLlmSpendUnderCap();
@@ -182,6 +208,7 @@ export async function llmGenerateObject<T>(
       inputTokens: usage?.inputTokens,
       outputTokens: usage?.outputTokens,
       costUsd,
+      persist: anon.logUsage !== false,
     });
     recordLlmSpend({
       source: anon.source,
@@ -189,6 +216,39 @@ export async function llmGenerateObject<T>(
       inputTokens: usage?.inputTokens ?? 0,
       outputTokens: usage?.outputTokens ?? 0,
       costUsd: billed,
+    });
+  }
+}
+
+/**
+ * Development only: one call through the developer's own Claude Code CLI
+ * (lib/dev/claude-cli.ts, which refuses to run in production). The same
+ * boundary as the calls above: the prompt and system are scrubbed outbound,
+ * the answer descrubbed inbound unless the caller parses it, and one
+ * activity_events row is written, at $0 since a subscription bills nothing
+ * per call (the CLI's list-price figure is returned as `notionalCostUsd`).
+ * Tool results reach this model through an MCP server, which must shape
+ * them as lib/plan-agent.ts `shapeToolResult` does.
+ */
+export async function llmClaudeCli(anon: LlmAnonContext, call: ClaudeCliCall): Promise<ClaudeCliResult> {
+  const map = await resolveMap(anon);
+  let result: ClaudeCliResult | undefined;
+  try {
+    result = await runClaudeCli({
+      ...call,
+      prompt: String(scrub(call.prompt, map)),
+      ...(call.system !== undefined ? { system: String(scrub(call.system, map)) } : {}),
+    });
+    if (anon.descrubOutput === false) return result;
+    return { ...result, text: descrub(result.text, map), structured: descrubObject(result.structured, map) };
+  } finally {
+    logLlmUsage({
+      tenantId: anon.tenantId,
+      source: anon.source,
+      model: `claude-cli/${result?.model ?? call.model ?? "default"}`,
+      inputTokens: result?.inputTokens,
+      outputTokens: result?.outputTokens,
+      costUsd: 0,
     });
   }
 }

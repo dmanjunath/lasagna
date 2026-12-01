@@ -9,6 +9,7 @@ vi.mock("@lasagna/core", () => ({
   and: (...args: unknown[]) => ["and", ...args],
   inArray: (...args: unknown[]) => ["inArray", ...args],
   desc: (col: unknown) => ["desc", col],
+  coerceAssetClass: (v: string | null | undefined) => v ?? null,
   sql: (strings: TemplateStringsArray) => ["sql", strings.join("?")],
   holdings: { tenantId: "holdings.tenant_id", snapshotAt: "holdings.snapshot_at" },
   securities: { id: "securities.id" },

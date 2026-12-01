@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { eq, accounts, balanceSnapshots, users } from "@lasagna/core";
+import { eq, asc, accounts, balanceSnapshots, users } from "@lasagna/core";
 import { db } from "../../lib/db.js";
 import { resolvePersonContext } from "../plan-grounding.js";
 
@@ -43,7 +43,8 @@ beforeAll(async () => {
   try {
     // Discover a seed tenant that has a real-estate account (the seed generator
     // creates a Primary Residence / rentals). Ids regenerate each `db:seed`, so
-    // we find one at runtime rather than hardcoding.
+    // we find one at runtime rather than hardcoding. The oldest one, so it is
+    // never a throwaway tenant another test file is building at the same time.
     const [prop] = await db
       .select({
         id: accounts.id,
@@ -53,6 +54,7 @@ beforeAll(async () => {
       })
       .from(accounts)
       .where(eq(accounts.type, "real_estate"))
+      .orderBy(asc(accounts.createdAt))
       .limit(1);
     if (!prop) return;
 

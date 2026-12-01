@@ -8,10 +8,9 @@ import {
   readHouseholdProfile,
   readUserPersonalProfile,
   resolveProfile,
-  upsertSplitProfile,
-  isAdultOn,
   type ProfileInput,
 } from "../lib/profile-resolver.js";
+import { applyFinancialProfile, financialProfileError } from "../lib/edits/profile.js";
 
 export const settingsRoutes = new Hono<AuthEnv>();
 
@@ -165,10 +164,21 @@ settingsRoutes.get("/household-profiles", async (c) => {
 settingsRoutes.patch("/financial-profile", async (c) => {
   const session = c.get("session");
   const body = await c.req.json<ProfileInput>();
-  if (body.dateOfBirth && !isAdultOn(body.dateOfBirth))
-    return c.json({ error: "You need to be 18 or older to use LasagnaFi." }, 400);
+  const error = financialProfileError(body);
+  if (error) return c.json({ error }, 400);
 
-  await upsertSplitProfile(session.tenantId, session.userId, body);
+  // The employer match in their own words is read by the model here, on save,
+  // and only when the words changed and the numbers are not their own. Never on a GET.
+  const { read } = await applyFinancialProfile(session.tenantId, session.userId, body, async (text) =>
+    // Loaded on demand: the model client brings the agent graph, which nothing else here needs.
+    (await import("../lib/employer-match-read.js")).readEmployerMatch(session.tenantId, text),
+  );
 
-  return c.json({ ok: true });
+  const [household, personal] = await Promise.all([
+    readHouseholdProfile(session.tenantId),
+    readUserPersonalProfile(session.tenantId, session.userId),
+  ]);
+  // Clients before §11 read only `ok`. `matchRead` tells the form to show what was read.
+  // A failed read is no read: the form moves on, and the next save tries again.
+  return c.json({ ok: true, financialProfile: resolveProfile(household ?? null, personal ?? null), matchRead: read != null });
 });

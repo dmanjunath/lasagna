@@ -19,7 +19,13 @@ import { fileURLToPath } from "node:url";
  */
 
 import { PgDialect } from "@lasagna/core";
-import { INSIGHTS_ENGINE_PRODUCER, insightsEngineRowsToReplace } from "../insights-engine.js";
+import {
+  DONE_ACTIONS_ORDER,
+  INSIGHTS_ENGINE_PRODUCER,
+  insightsEngineRowsToReplace,
+  recentDoneActionsWhere,
+  stageDoneActionsWhere,
+} from "../insights-engine.js";
 
 const TENANT = "00000000-0000-4000-8000-0000000000aa";
 const ENGINE = join(fileURLToPath(new URL(".", import.meta.url)), "..", "insights-engine.ts");
@@ -40,6 +46,10 @@ describe("the insights engine deletes only its own rows", () => {
 
   it("still keeps a dismissed row, as it always did", () => {
     expect(sql).toContain('"dismissed_at" IS NULL');
+  });
+
+  it("keeps a row the user marked done, so the journey can show it done", () => {
+    expect(sql).toContain('"acted_on_at" IS NULL');
   });
 
   it("is what the delete at the generation site actually uses", () => {
@@ -63,5 +73,54 @@ describe("a run spares the rows it just wrote or carried forward", () => {
   it("keeps the producer scope while it does", () => {
     expect(sql).toContain('"producer" = $');
     expect(params).toContain(INSIGHTS_ENGINE_PRODUCER);
+  });
+});
+
+describe("the done actions the model is shown, so it does not write them again", () => {
+  const since = new Date("2026-08-28T00:00:00Z");
+  const { sql, params } = new PgDialect().sqlToQuery(recentDoneActionsWhere(TENANT, since) as never);
+
+  it("reads this household's rows marked done since the cutoff, leaving out dismissed ones", () => {
+    expect(sql).toContain('"tenant_id" = $');
+    expect(params).toContain(TENANT);
+    expect(sql).toContain('"acted_on_at" IS NOT NULL');
+    expect(sql).toContain('"acted_on_at" >=');
+    expect(params).toContain(since.toISOString());
+    expect(sql).toContain('"dismissed_at" IS NULL');
+  });
+
+  it("reads every producer's rows, as a stage lists every done action that served it", () => {
+    expect(sql).not.toContain('"producer"');
+  });
+});
+
+describe("a done action listed under a stage is always one the model is told not to repeat", () => {
+  const since = new Date("2026-08-28T00:00:00Z");
+  const ROUTE = join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "routes", "insights.ts");
+
+  it("reads the stage list with the prompt's predicate plus a stage key", () => {
+    const base = new PgDialect().sqlToQuery(recentDoneActionsWhere(TENANT, since) as never);
+    const staged = new PgDialect().sqlToQuery(stageDoneActionsWhere(TENANT, since) as never);
+    expect(staged.sql).toContain(base.sql.slice(1, -1));
+    expect(staged.sql).toContain('"path_step_key" in');
+    expect(staged.sql).toContain("like 'goal:%'");
+    expect(staged.params).toEqual(expect.arrayContaining(base.params));
+  });
+
+  it("puts stage-keyed rows first in the prompt's read, so its cap covers the stage list's", () => {
+    const first = new PgDialect().sqlToQuery(DONE_ACTIONS_ORDER[0] as never);
+    expect(first.sql).toMatch(/^case when \(+"insights"\."path_step_key" in/i);
+    expect(first.sql).toContain("like 'goal:%'");
+  });
+
+  it("is what both reads actually use, with the same window, order and cap", () => {
+    const engine = readFileSync(ENGINE, "utf8");
+    expect(engine).toContain(".where(recentDoneActionsWhere(tenantId, doneActionsSince(now)))");
+    expect(engine).toContain(".orderBy(...DONE_ACTIONS_ORDER)");
+    expect(engine).toContain(".limit(DONE_ACTIONS_IN_PROMPT)");
+    const route = readFileSync(ROUTE, "utf8");
+    expect(route).toContain(".where(stageDoneActionsWhere(session.tenantId, doneActionsSince(new Date())))");
+    expect(route).toContain(".orderBy(...DONE_ACTIONS_ORDER)");
+    expect(route).toContain(".limit(DONE_ACTIONS_IN_PROMPT)");
   });
 });

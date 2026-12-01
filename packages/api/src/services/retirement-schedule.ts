@@ -27,6 +27,18 @@
  *    pension omission is a known gap.
  *  - SS taxability is driven by the tax-deferred draw only (the sole ordinary
  *    income the model recognizes beyond SS itself).
+ *
+ * REQUIRED MINIMUM DISTRIBUTIONS: from the RMD age, each tax-deferred account
+ * pays out at least its prior year-end balance over the IRS Uniform Lifetime
+ * divisor. The minimum counts toward that year's spending first; what it leaves
+ * after spending and tax is reinvested in the taxable account.
+ *
+ * SURPLUS: guaranteed income (Social Security, rent, pension) beyond that
+ * year's spending pays the year's tax first, and the rest is reinvested in the
+ * same taxable account.
+ *
+ * Tax brackets, the standard deduction and the 0% gains band stay at their
+ * TAX_YEAR values in every year (not indexed to inflation).
  */
 
 import { BUCKET_ORDER, BUCKET_LABELS, bucketBalances, bucketFor, isEarmarked, type Bucket } from "./account-buckets.js";
@@ -48,6 +60,8 @@ import {
   DEFERRED_401K_LIMIT,
   PENALTY_FREE_AGE,
   HSA_NONMEDICAL_AGE,
+  rmdStartAge,
+  rmdDivisor,
 } from "./tax-model.js";
 
 // ---------------------------------------------------------------------------
@@ -97,6 +111,8 @@ export interface ScheduleInputs {
   dividendYield: number;                          // decimal, e.g. 0.018 (carried through for grounding; not required in the tax path for v1)
   costBasisRatio: number;                         // taxable basis / value, 0..1
   filingStatus: FilingStatus;
+  /** The order buckets are drawn in. Absent: taxable, tax-deferred, Roth, HSA (BUCKET_ORDER). The plan's "draw Roth first" lever passes another. */
+  order?: readonly Bucket[];
 }
 
 export interface ScheduleRow {
@@ -109,6 +125,8 @@ export interface ScheduleRow {
   spendTarget: number;
   guaranteedIncome: { socialSecurity: number; rental: number; other: number };
   portfolioWithdrawal: number;
+  /** The required minimum distribution taken from tax-deferred accounts this year (0 before the RMD age). Part of portfolioWithdrawal. Absent on schedules built before RMDs were modeled. */
+  requiredDistribution?: number;
   ordinaryIncome: number; ltcgRealized: number; estimatedTax: number; taxFreeWithdrawal: number;
   totalPortfolio: number; netWorth: number; shortfall: number;
 }
@@ -165,7 +183,8 @@ interface DrawResult {
  * Draw `target` net dollars from eligible accounts in order (the account array
  * is pre-sorted: bucket order, cash before investments, largest-first),
  * skipping age-ineligible buckets and respecting each account's available
- * balance. Cash (depository) draws realize NO capital gains — they are pure
+ * balance. `minimum` (a required distribution per account) is drawn first and
+ * counts toward the target. Cash (depository) draws realize NO capital gains — they are pure
  * basis; only investment taxable draws split basis/gain via costBasisRatio.
  * Pure: reads `available` but does not mutate.
  */
@@ -175,14 +194,15 @@ function drawFor(
   accounts: EngineAccount[],
   available: number[],
   costBasisRatio: number,
+  minimum: number[],
 ): DrawResult {
-  const perAccount = accounts.map(() => 0);
-  let remaining = Math.max(0, target);
+  const perAccount = accounts.map((_, i) => Math.min(Math.max(0, minimum[i]), Math.max(0, available[i])));
+  let remaining = Math.max(0, target - perAccount.reduce((s, d) => s + d, 0));
   for (let i = 0; i < accounts.length && remaining > 0; i++) {
     if (accounts[i].earmarked) continue; // someone else's money — never a source
     if (!eligibleAt(accounts[i].bucket, age)) continue;
-    const draw = Math.min(remaining, Math.max(0, available[i]));
-    perAccount[i] = draw;
+    const draw = Math.min(remaining, Math.max(0, available[i] - perAccount[i]));
+    perAccount[i] += draw;
     remaining -= draw;
   }
 
@@ -264,9 +284,10 @@ export function runSchedule(inputs: ScheduleInputs): { rows: ScheduleRow[]; flag
   // Earmarked accounts (never drawn) sort last within their bucket so display
   // de-prioritizes them.
   const kindRank = (k: ScheduleAccountKind) => (k === "depository" ? 0 : 1);
+  const order: readonly Bucket[] = inputs.order ?? BUCKET_ORDER;
   seed.sort(
     (a, b) =>
-      BUCKET_ORDER.indexOf(a.bucket) - BUCKET_ORDER.indexOf(b.bucket) ||
+      order.indexOf(a.bucket) - order.indexOf(b.bucket) ||
       Number(a.earmarked ?? false) - Number(b.earmarked ?? false) ||
       kindRank(a.kind) - kindRank(b.kind) ||
       b.balance - a.balance,
@@ -287,6 +308,13 @@ export function runSchedule(inputs: ScheduleInputs): { rows: ScheduleRow[]; flag
     if (annualSavings > DEFERRED_401K_LIMIT && !seed.some((a) => a.bucket === "taxable" && !a.earmarked)) {
       seed.push({ id: "new-taxable-savings", name: "New taxable savings", bucket: "taxable", kind: "investment", balance: 0 });
     }
+  }
+  // RMD age from the birth year, approximated from current age and the tax year.
+  const rmdAge = rmdStartAge(TAX_YEAR - currentAge);
+  // A required distribution or a guaranteed-income surplus beyond spending is
+  // reinvested in a taxable account, so one must exist once retirement starts.
+  if (planThroughAge >= retirementAge && !seed.some((a) => a.bucket === "taxable" && !a.earmarked)) {
+    seed.push({ id: "reinvested-surplus", name: "Reinvested surplus", bucket: "taxable", kind: "investment", balance: 0 });
   }
 
   const accounts: EngineAccount[] = seed.map(({ id, name, bucket, kind, earmarked }) => ({ id, name, bucket, kind, earmarked }));
@@ -320,6 +348,7 @@ export function runSchedule(inputs: ScheduleInputs): { rows: ScheduleRow[]; flag
     let ssIncome = 0, rentalIncome = 0, otherIncome = 0;
     let ordinaryIncome = 0, ltcgRealized = 0, estimatedTax = 0, taxFreeWithdrawal = 0;
     let shortfall = 0;
+    let requiredDistribution = 0;
 
     if (phase === "accumulation") {
       // 4: route savings — deferred first up to the 401k limit (into the largest
@@ -338,10 +367,17 @@ export function runSchedule(inputs: ScheduleInputs): { rows: ScheduleRow[]; flag
       rentalIncome = inputs.realEstate ? Math.round(inputs.realEstate.netAnnualRent * inflFactor) : 0;
       otherIncome = age >= otherStartAge ? Math.round(otherMonthly * 12) : 0;
 
-      const netNeed = Math.max(0, spendTarget - (ssIncome + rentalIncome + otherIncome));
+      // Negative when guaranteed income exceeds spending: that surplus pays the
+      // year's tax first, and what is left is reinvested below.
+      const signedNeed = spendTarget - (ssIncome + rentalIncome + otherIncome);
+      const netNeed = Math.max(0, signedNeed);
 
       // Available balance per account = start + growth (this year's cash to draw).
       const available = startArr.map((s, i) => s + growthArr[i]);
+      // Required minimum per tax-deferred account: prior year-end over the divisor.
+      const minimum = accounts.map((a, i) =>
+        age >= rmdAge && a.bucket === "deferred" && !a.earmarked ? Math.round(startArr[i] / rmdDivisor(age)) : 0,
+      );
 
       // Gross-up: solve W - tax(W) = netNeed by fixed-point iteration on the
       // gross withdrawal target. Converges because tax(W) is monotone with a
@@ -354,17 +390,17 @@ export function runSchedule(inputs: ScheduleInputs): { rows: ScheduleRow[]; flag
       // phantom funding gap (flipping a healthy plan to depleted). 40 always
       // reaches the sub-dollar exit given slope < 1.
       let target = netNeed;
-      let draw = drawFor(target, age, accounts, available, costBasisRatio);
+      let draw = drawFor(target, age, accounts, available, costBasisRatio, minimum);
       let tx = taxFor(draw, ssIncome, fs);
       for (let iter = 0; iter < 40; iter++) {
-        draw = drawFor(target, age, accounts, available, costBasisRatio);
+        draw = drawFor(target, age, accounts, available, costBasisRatio, minimum);
         tx = taxFor(draw, ssIncome, fs);
         // Accounts exhausted — cannot reach target; the unmet net is a real shortfall.
         if (draw.unmet > 0.5) break;
-        const nextTarget = netNeed + tx.tax;
+        const nextTarget = Math.max(0, signedNeed + tx.tax);
         if (Math.abs(nextTarget - target) <= 1) {
           target = nextTarget;
-          draw = drawFor(target, age, accounts, available, costBasisRatio);
+          draw = drawFor(target, age, accounts, available, costBasisRatio, minimum);
           tx = taxFor(draw, ssIncome, fs);
           break;
         }
@@ -380,7 +416,14 @@ export function runSchedule(inputs: ScheduleInputs): { rows: ScheduleRow[]; flag
       // accounts are exhausted OR spend+tax couldn't be funded, this reflects the
       // real gap in after-tax spending power.
       const drawnTotal = draw.perAccount.reduce((s, d) => s + d, 0);
-      shortfall = Math.round(Math.max(0, netNeed - (drawnTotal - tx.tax)));
+      shortfall = Math.round(Math.max(0, signedNeed - (drawnTotal - tx.tax)));
+      requiredDistribution = minimum.reduce((s, m, i) => s + Math.min(m, wdArr[i]), 0);
+
+      // A required distribution or guaranteed income beyond spending plus tax:
+      // the rest is reinvested in the taxable account (the gross-up itself
+      // leaves at most $1 over).
+      const reinvest = Math.round(drawnTotal - tx.tax - signedNeed);
+      if (reinvest > 1 && taxableContribIdx >= 0) contribArr[taxableContribIdx] += reinvest;
 
       // Tax-free withdrawal = portion of gross withdrawals incurring no federal tax:
       // taxable basis + roth + hsa + deferred draw sheltered by std deduction + LTCG in the 0% band.
@@ -446,6 +489,7 @@ export function runSchedule(inputs: ScheduleInputs): { rows: ScheduleRow[]; flag
       spendTarget,
       guaranteedIncome: { socialSecurity: ssIncome, rental: rentalIncome, other: otherIncome },
       portfolioWithdrawal,
+      requiredDistribution,
       ordinaryIncome, ltcgRealized, estimatedTax, taxFreeWithdrawal,
       totalPortfolio, netWorth, shortfall,
     });
@@ -486,19 +530,9 @@ export function runSchedule(inputs: ScheduleInputs): { rows: ScheduleRow[]; flag
   const retirementYearRow = rows.find((r) => r.age === retirementAge);
   const realEstateEquityAtRetirement = retirementYearRow?.realEstate?.equity ?? 0;
 
-  // RMD: if tax-deferred remains at the person's RMD start age, estimate the
-  // first required distribution. SECURE 2.0: RMDs begin at 73 for those born
-  // 1951-1959 and 75 for those born 1960 or later (birth year approximated
-  // from current age and the tax year). Uniform Lifetime divisors: 26.5 at 73,
-  // 24.6 at 75.
-  const birthYear = TAX_YEAR - currentAge;
-  const rmdAge = birthYear >= 1960 ? 75 : 73;
-  const rmdDivisor = rmdAge === 75 ? 24.6 : 26.5;
-  const rmdRow = rows.find((r) => r.age === rmdAge);
-  const rmd =
-    rmdRow && rmdRow.buckets.deferred.end > 0
-      ? { firstAge: rmdAge, firstAmount: Math.round(rmdRow.buckets.deferred.end / rmdDivisor) }
-      : null;
+  // RMD: the first required distribution the schedule takes, as the rows show it.
+  const rmdRow = rows.find((r) => (r.requiredDistribution ?? 0) > 0);
+  const rmd = rmdRow ? { firstAge: rmdRow.age, firstAmount: rmdRow.requiredDistribution ?? 0 } : null;
 
   const depleted =
     retirementRows.some((r) => r.totalPortfolio <= 0) || rows.some((r) => r.shortfall > 0);
@@ -600,9 +634,11 @@ export async function buildRetirementSchedule(
     flatReturn?: number;
     extraInvestable?: number;
     person?: PersonContext | null;
+    /** The draw order (ScheduleInputs.order). Absent: the default. */
+    order?: readonly Bucket[];
   },
 ): Promise<ScheduleSection> {
-  const { overrides, flatReturn, extraInvestable, person = null } = opts ?? {};
+  const { overrides, flatReturn, extraInvestable, person = null, order } = opts ?? {};
   const inputs = await resolveSimInputs(tenantId, userId, overrides, flatReturn, extraInvestable);
   const accts = await fetchAccountsWithBalances(tenantId);
   const buckets = bucketBalances(accts);
@@ -685,6 +721,7 @@ export async function buildRetirementSchedule(
     dividendYield: DIVIDEND_YIELD,
     costBasisRatio,
     filingStatus,
+    ...(order ? { order } : {}),
   });
 
   return { section: "schedule", computed: true, rows, flags, assumptions, generatedAt };

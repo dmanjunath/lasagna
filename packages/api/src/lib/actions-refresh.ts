@@ -126,7 +126,7 @@ export async function claimActionsRefresh(
  * step it ran succeeded. Each step fails alone: a failed actions run must not
  * skip the spend cuts the same claim already stamped as done.
  */
-export async function refreshTenant(tenantId: string): Promise<boolean | null> {
+export async function refreshTenant(tenantId: string, planStopAt: number = Infinity): Promise<boolean | null> {
   const claim = await claimActionsRefresh(tenantId);
   if (!claim) return null;
   let ok = true;
@@ -139,7 +139,22 @@ export async function refreshTenant(tenantId: string): Promise<boolean | null> {
       console.error(`[Insights] Requested ${what} refresh failed for ${tenantId}: ${msg.slice(0, 300)}`);
     }
   };
-  if (claim.actions) await attempt("actions", () => generateInsights(tenantId));
+  // The household's system plan first, as in the daily run: the actions are
+  // written from it. Its own due check and claim, so a fresh plan costs a few
+  // reads. Imported here rather than at the top so the suites that import
+  // this module do not load the writer's model and journey graph. Only with
+  // the actions: a claim for the spend cuts alone has no actions to write from
+  // it. A write that failed counts the refresh as failed, and the actions
+  // still run on the plan that was there.
+  if (claim.actions) {
+    await attempt("financial plan", async () => {
+      const { writeSystemPlanIfDue } = await import("./financial-plan-writer.js");
+      if ((await writeSystemPlanIfDue(tenantId, planStopAt)) === "failed") {
+        throw new Error("the plan write failed, the previous plan is kept");
+      }
+    });
+    await attempt("actions", () => generateInsights(tenantId));
+  }
   // Without polish, so this never bills a model call.
   if (claim.spendCuts) await attempt("spend cuts", () => generateSpendCuts(tenantId));
   return ok;
@@ -157,16 +172,20 @@ export async function refreshTenant(tenantId: string): Promise<boolean | null> {
  *
  * No retry: the claim consumed the request and stamped the marker, and a
  * failed attempt is the cooldown working. The next cadence run picks it up.
+ *
+ * `planStopAt` is the plan budget's end: past it a claimed household gets its
+ * actions but no new plan.
  */
 export async function runRequestedRefreshes(
   stopAt: number = Infinity,
+  planStopAt: number = stopAt,
 ): Promise<{ succeeded: number; failed: number; deferred: number }> {
   const waiting = await db
     .select({ tenantId: financialProfiles.tenantId })
     .from(financialProfiles)
     .where(sql`${financialProfiles.actionsRefreshRequestedAt} is not null`)
     .orderBy(asc(financialProfiles.actionsRefreshRequestedAt));
-  return refreshTenants(waiting.map((w) => w.tenantId), stopAt);
+  return refreshTenants(waiting.map((w) => w.tenantId), stopAt, planStopAt);
 }
 
 /**
@@ -177,6 +196,7 @@ export async function runRequestedRefreshes(
 export async function refreshTenants(
   tenantIds: string[],
   stopAt: number,
+  planStopAt: number = stopAt,
 ): Promise<{ succeeded: number; failed: number; deferred: number }> {
   let succeeded = 0;
   let failed = 0;
@@ -185,7 +205,7 @@ export async function refreshTenants(
     while (next < tenantIds.length && Date.now() < stopAt) {
       const tenantId = tenantIds[next++];
       try {
-        const ok = await refreshTenant(tenantId);
+        const ok = await refreshTenant(tenantId, planStopAt);
         if (ok === true) succeeded++;
         else if (ok === false) failed++;
       } catch (e) {

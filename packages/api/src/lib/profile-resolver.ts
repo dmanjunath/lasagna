@@ -26,6 +26,13 @@ export const PERSONAL_FIELDS = [
   "riskTolerance",
   "retirementAge",
   "employerMatch",
+  "workplaceContribution",
+  "hasWorkplacePlan",
+  "employerMatchText",
+  "employerMatchRate",
+  "employerMatchLimit",
+  "employerMatchSource",
+  "employerMatchReadAt",
   "hasHDHP",
   "isPSLFEligible",
 ] as const;
@@ -45,9 +52,19 @@ export interface PersonalProfileRow {
   riskTolerance: string | null;
   retirementAge: number | null;
   employerMatch: string | null;
+  workplaceContribution: string | null;
+  // Optional so a fixture without them reads as a row from before migration 0045.
+  hasWorkplacePlan?: boolean | null;
+  employerMatchText?: string | null;
+  employerMatchRate?: string | null;
+  employerMatchLimit?: string | null;
+  employerMatchSource?: EmployerMatchSource | null;
+  employerMatchReadAt?: Date | null;
   hasHDHP: boolean | null;
   isPSLFEligible: boolean | null;
 }
+
+export type EmployerMatchSource = "model" | "user";
 
 // The merged shape returned to callers — exactly what GET /financial-profile
 // has always returned (household + personal + derived age).
@@ -60,7 +77,24 @@ export interface ResolvedProfile {
   employmentType: string | null;
   riskTolerance: string | null;
   retirementAge: number | null;
+  /**
+   * The most the employer adds, as a percent of pay: rate x limit / 100. 0 for
+   * a plan that matches nothing, null while a number is unknown or with no plan.
+   */
   employerMatchPercent: number | null;
+  /** Percent of gross pay they put into their workplace plan. Null when not answered. */
+  workplaceContributionPercent: number | null;
+  /** Null when not answered. */
+  hasWorkplacePlan: boolean | null;
+  /** The match in their own words. */
+  employerMatchText: string | null;
+  /** How much of each dollar they put in the employer matches, percent. */
+  employerMatchRatePct: number | null;
+  /** Up to what percent of pay the employer matches. */
+  employerMatchLimitPct: number | null;
+  employerMatchSource: EmployerMatchSource | null;
+  /** ISO time the model last read the text. */
+  employerMatchReadAt: string | null;
   dependentCount: number | null;
   hasHDHP: boolean | null;
   isPSLFEligible: boolean | null;
@@ -73,6 +107,48 @@ function ageFromDob(dob: Date | null | undefined): number | null {
   );
 }
 
+const num = (v: string | null | undefined): number | null => (v != null ? parseFloat(v) : null);
+
+/** The most the employer adds, percent of pay: rate x limit / 100. 0 when the rate is 0, null while a number is unknown. */
+export function maxEmployerAddPct(ratePct: number | null, limitPct: number | null): number | null {
+  if (ratePct === 0) return 0;
+  if (ratePct == null || limitPct == null) return null;
+  return Math.min(MAX_EMPLOYER_ADD_PCT, Math.round(ratePct * limitPct) / 100);
+}
+
+/** No employer adds more than this share of pay. A larger product is a bad read or a typo, and it would flood the simulation. */
+export const MAX_EMPLOYER_ADD_PCT = 25;
+
+/**
+ * The match fields of a personal row. A row with none of them set but the old
+ * single match on file (quick import and the seed still write only that) reads
+ * as migration 0045's backfill: X > 0 is rate 100 up to X, 0 is rate 0, with
+ * no source.
+ */
+function resolveMatch(personal: PersonalProfileRow | null | undefined) {
+  const legacy = num(personal?.employerMatch);
+  const untouched =
+    personal?.hasWorkplacePlan == null && personal?.employerMatchRate == null && personal?.employerMatchLimit == null;
+  if (untouched && legacy != null) {
+    // Over 100% of pay is no limit at all: a plan, numbers unknown (as the backfill).
+    const sane = legacy <= 100;
+    return {
+      hasWorkplacePlan: true,
+      employerMatchRatePct: !sane ? null : legacy > 0 ? 100 : 0,
+      employerMatchLimitPct: sane && legacy > 0 ? legacy : null,
+      // Our split of their single answer, not numbers they set, so words they
+      // write later are read over it.
+      employerMatchSource: null,
+    };
+  }
+  return {
+    hasWorkplacePlan: personal?.hasWorkplacePlan ?? null,
+    employerMatchRatePct: num(personal?.employerMatchRate),
+    employerMatchLimitPct: num(personal?.employerMatchLimit),
+    employerMatchSource: personal?.employerMatchSource ?? null,
+  };
+}
+
 /**
  * Merge a household `financialProfiles` row with a per-user `userProfiles` row
  * into the flat response shape. Missing rows → nulls. Pure; no DB access.
@@ -82,6 +158,7 @@ export function resolveProfile(
   personal: PersonalProfileRow | null | undefined,
 ): ResolvedProfile {
   const dateOfBirth = personal?.dateOfBirth ?? null;
+  const match = resolveMatch(personal);
   return {
     dateOfBirth,
     age: ageFromDob(dateOfBirth),
@@ -92,8 +169,12 @@ export function resolveProfile(
     employmentType: personal?.employmentType ?? null,
     riskTolerance: personal?.riskTolerance ?? null,
     retirementAge: personal?.retirementAge ?? null,
-    employerMatchPercent:
-      personal?.employerMatch != null ? parseFloat(personal.employerMatch) : null,
+    employerMatchPercent: maxEmployerAddPct(match.employerMatchRatePct, match.employerMatchLimitPct),
+    workplaceContributionPercent:
+      personal?.workplaceContribution != null ? parseFloat(personal.workplaceContribution) : null,
+    ...match,
+    employerMatchText: personal?.employerMatchText ?? null,
+    employerMatchReadAt: personal?.employerMatchReadAt ? new Date(personal.employerMatchReadAt).toISOString() : null,
     dependentCount: household?.dependentCount ?? null,
     hasHDHP: personal?.hasHDHP ?? null,
     isPSLFEligible: personal?.isPSLFEligible ?? null,
@@ -121,6 +202,7 @@ export interface ProfileInput {
   riskTolerance?: string | null;
   retirementAge?: number | null;
   employerMatchPercent?: number | null;
+  workplaceContributionPercent?: number | null;
   dependentCount?: number | null;
   hasHDHP?: boolean | null;
   isPSLFEligible?: boolean | null;
@@ -156,6 +238,8 @@ export function splitProfileInput(body: ProfileInput): {
     personalValues.retirementAge = body.retirementAge;
   if (body.employerMatchPercent !== undefined)
     personalValues.employerMatch = body.employerMatchPercent?.toString() ?? null;
+  if (body.workplaceContributionPercent !== undefined)
+    personalValues.workplaceContribution = body.workplaceContributionPercent?.toString() ?? null;
   if (body.hasHDHP !== undefined) personalValues.hasHDHP = body.hasHDHP ?? null;
   if (body.isPSLFEligible !== undefined)
     personalValues.isPSLFEligible = body.isPSLFEligible ?? null;
@@ -214,8 +298,12 @@ export async function upsertSplitProfile(
   tenantId: string,
   userId: string,
   body: ProfileInput,
+  /** Personal columns worked out by the caller (the employer match, lib/employer-match-write.ts). */
+  extraPersonal: Record<string, unknown> = {},
 ): Promise<void> {
-  const { householdValues, personalValues } = splitProfileInput(body);
+  const split = splitProfileInput(body);
+  const householdValues = split.householdValues;
+  const personalValues = { ...split.personalValues, ...extraPersonal };
 
   if (Object.keys(householdValues).length > 0) {
     const existing = await db.query.financialProfiles.findFirst({

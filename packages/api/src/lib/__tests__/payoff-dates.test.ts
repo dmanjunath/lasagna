@@ -137,21 +137,18 @@ describe('the projected payoff date', () => {
   });
 });
 
-// ── Every reader follows the engine that is actually on ──────────────────────
+// ── Every reader reads the fixed journey ─────────────────────────────────────
 //
-// The chat agent and the plan report both read `readStoredPath`. While it
-// answered only from v1, the assistant described a plan the page was no longer
-// showing.
+// The chat agent and the plan report both read `readStoredPath`. It must answer
+// from the same fixed journey the page serves, and no flag may route it elsewhere.
 describe('the reader the chat agent and the report use', () => {
-  it('reads whichever engine the flag has on', async () => {
+  it('reads the fixed journey and nothing else', async () => {
     const src = await import('node:fs').then((fs) =>
       fs.readFileSync(new URL('../../routes/financial-path.ts', import.meta.url), 'utf8'),
     );
     const fn = src.slice(src.indexOf('export async function readStoredPath('));
     const body = fn.slice(0, fn.indexOf('\n}\n'));
-    expect(body).toContain("journeyEngine()) === 'v2'");
-    expect(body).toContain('readStoredJourney');
-    // It must never generate: a question is not a reason to buy a new plan.
-    expect(src).toContain('readJourney(tenantId, userId, { generate: false })');
+    expect(body).toContain('readFixedJourney(tenantId, userId)');
+    expect(src).not.toContain("isFeatureEnabled('journey_v2')");
   });
 });

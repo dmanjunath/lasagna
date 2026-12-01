@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { eq, and, ne, sql, desc, inArray, users, tenants, accounts, activityEvents, plaidItems, balanceSnapshots, userProfiles, chatThreads, messages, financialProfiles } from "@lasagna/core";
+import { eq, and, ne, sql, desc, inArray, users, tenants, accounts, activityEvents, plaidItems, balanceSnapshots, userProfiles, chatThreads, messages, financialProfiles, planObservations } from "@lasagna/core";
 import { db } from "../lib/db.js";
 import { resolveTenantPlan, classifyPlanSource, isTenantDisabled, type PlanSource } from "../lib/billing.js";
 import { recomputeFrozenAccounts } from "../lib/account-limits.js";
@@ -54,6 +54,19 @@ adminRoutes.post("/push-test", async (c) => {
 // Deployment-wide switches, so they live behind the operator gate above rather
 // than in a user's own settings. Flipping one changes the app for every user,
 // which is exactly why only an operator can reach it.
+
+// What the plan writer agent noticed that no field holds, by type over the
+// last 30 days (spec §5.4): the types seen often are the case for a new field.
+adminRoutes.get("/observations", async (c) => {
+  const since = new Date(Date.now() - 30 * 86_400_000);
+  const rows = await db
+    .select({ type: planObservations.type, count: sql<number>`count(*)::int`, households: sql<number>`count(distinct ${planObservations.tenantId})::int` })
+    .from(planObservations)
+    .where(sql`${planObservations.createdAt} >= ${since.toISOString()}::timestamptz`)
+    .groupBy(planObservations.type)
+    .orderBy(desc(sql`count(*)`), planObservations.type);
+  return c.json({ since: since.toISOString(), types: rows });
+});
 
 adminRoutes.get("/feature-flags", async (c) => {
   return c.json({ flags: await readAllFlags() });

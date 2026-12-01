@@ -8,6 +8,8 @@ import { DUE_SLACK_MS, runRequestedRefreshes } from "./actions-refresh.js";
 import { resolveTenantPlan } from "./billing.js";
 import { runWithRetry } from "./retry-failed.js";
 import { refreshValueEstimates } from "./value-estimate.js";
+import { runCardChecks } from "./card-carry-check.js";
+import { writeSystemPlanIfDue, type PlanRunResult } from "./financial-plan-writer.js";
 
 export interface CronRunResult {
   succeeded: number;
@@ -107,8 +109,30 @@ export function tenantsWorthGenerating(now: Date = new Date()) {
 // each, 4 at a time) finish well inside the deadline.
 const REQUESTED_REFRESH_BUDGET_MS = 20 * 60 * 1000;
 
+// The system financial plans' own share of the run: no household's plan is
+// claimed after this much of it, in either pass. A frontier call takes about
+// a minute (the agent writer, PLAN_WRITER_AGENT, up to about 3, owner decision
+// 2026-11-28: one claimed at the stop still ends well inside the 1800s run),
+// 4 households at a time, so this is room for 50 or more a day,
+// against about one household in 28 coming due each day plus the ones whose
+// situation changed. A household left over is still due tomorrow.
+const PLAN_WRITE_BUDGET_MS = 15 * 60 * 1000;
+
+function logPlanFailure(id: string, e: unknown): void {
+  console.error(`[Cron] Financial plan failed for ${id}:`, e instanceof Error ? e.message : e);
+}
+
+function logCardCheckFailure(id: string, e: unknown): void {
+  console.error(`[Cron] Card checks failed for ${id}:`, e instanceof Error ? e.message : e);
+}
+
 export async function runDailyInsights(): Promise<CronRunResult> {
   const startedAt = Date.now();
+  const planStopAt = startedAt + PLAN_WRITE_BUDGET_MS;
+  // The cadence pass's plan outcomes, logged once at the end. A write that
+  // threw counts as failed.
+  const planOutcomes = new Map<PlanRunResult, number>();
+  const countPlan = (r: PlanRunResult) => planOutcomes.set(r, (planOutcomes.get(r) ?? 0) + 1);
   console.log("[Cron] Starting daily insights generation...");
   try {
     const targetTenants = await tenantsWorthGenerating();
@@ -119,7 +143,26 @@ export async function runDailyInsights(): Promise<CronRunResult> {
     const { succeededFirstPass, recoveredOnRetry, stillFailedIds, retrySkipped } =
       await runWithRetry(
         targetTenants.map(({ id }) => id),
-        (id) => generateInsights(id)
+        // Each household's card balance checks and then its plan run right
+        // before its actions:
+        // the actions read every card's standing through debtBehaviour, so they
+        // must see today's answer. Inside the batched callback, so no household
+        // waits on every other household's checks. A failed check is logged,
+        // leaves the card as never checked, and never stops the actions.
+        // Then the household's system financial plan, when it is due: the
+        // actions are written from it, and it reads the card checks' answers.
+        // A failed plan is logged and the actions run on the plan that was
+        // there, or on none.
+        (id) =>
+          runCardChecks(id)
+            .catch((e: unknown) => logCardCheckFailure(id, e))
+            .then(() =>
+              writeSystemPlanIfDue(id, planStopAt).then(countPlan, (e: unknown) => {
+                logPlanFailure(id, e);
+                countPlan("failed");
+              }),
+            )
+            .then(() => generateInsights(id))
       );
     // The spend cuts on the same cadence, deterministic and free (no rewrite),
     // so a finding that still holds is found again, and its 30 days extended,
@@ -131,11 +174,16 @@ export async function runDailyInsights(): Promise<CronRunResult> {
     }
     // The refreshes a read asked for (see lib/actions-refresh.ts). After the
     // cadence pass, so a household it just refreshed is found fresh and skipped.
-    const requested = await runRequestedRefreshes(startedAt + REQUESTED_REFRESH_BUDGET_MS).catch((e: unknown) => {
+    const requested = await runRequestedRefreshes(startedAt + REQUESTED_REFRESH_BUDGET_MS, planStopAt).catch((e: unknown) => {
       console.error("[Cron] Requested refreshes error:", e instanceof Error ? e.message : e);
       return { succeeded: 0, failed: 0 };
     });
     const succeeded = succeededFirstPass + recoveredOnRetry + requested.succeeded;
+    if (planOutcomes.size > 0) {
+      console.log(
+        `[Cron] Financial plans: ${[...planOutcomes].sort(([a], [b]) => a.localeCompare(b)).map(([r, n]) => `${n} ${r}`).join(", ")}`,
+      );
+    }
     console.log(
       `[Cron] Insights generation complete: ${succeeded} succeeded, ${stillFailedIds.length} failed` +
         (recoveredOnRetry > 0 ? ` (${recoveredOnRetry} recovered on retry)` : "")
@@ -243,8 +291,17 @@ export function startCronJobs() {
   // Monthly property value estimates on the 1st at 19:00 UTC / 3pm ET.
   cron.schedule("0 19 1 * *", () => runMonthlyValueEstimates());
 
+  // The suggestions job daily at 19:30 UTC / 3:30pm ET (each household is due
+  // every 2 days). A no-op unless SUGGESTIONS_JOB=on.
+  cron.schedule("30 19 * * *", () => {
+    void import("./suggestions-job.js").then((m) => m.runSuggestionsJob()).catch((e: unknown) =>
+      console.error("[Cron] Suggestions job error:", e instanceof Error ? e.message : e),
+    );
+  });
+
   console.log("[Cron] Plaid sync scheduled for 1:00 PM ET (17:00 UTC) and 7:00 PM ET (23:00 UTC)");
   console.log("[Cron] Daily insights scheduled for 1:30 PM ET (17:30 UTC)");
   console.log("[Cron] Monthly spend cuts scheduled for the 3rd at 2:00 PM ET (18:00 UTC)");
   console.log("[Cron] Monthly property value estimates scheduled for the 1st at 3:00 PM ET (19:00 UTC)");
+  console.log("[Cron] Suggestions job scheduled daily at 3:30 PM ET (19:30 UTC), when SUGGESTIONS_JOB=on");
 }

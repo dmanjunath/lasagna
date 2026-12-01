@@ -168,3 +168,15 @@ describe("deriveSimInputs", () => {
     expect(o.numSimulations).toBe(500);
   });
 });
+
+describe("a workplace plan contribution in the saving (owner run, 2026-11-29)", () => {
+  const base = { age: 40, dateOfBirth: null, annualIncome: 120000, employerMatchPercent: 0, retirementAge: 65, startingBalance: 0, allocation: { usStocks: 1, intlStocks: 0, bonds: 0, reits: 0, cash: 0 } };
+  it("counts it even when spending takes all of take-home pay", () => {
+    // 75% of $120,000 is $90,000, all spent: only the 10% going to the plan before pay lands is saved.
+    expect(deriveSimInputs({ ...base, spendingTotal: 7500, workplaceContributionPct: 10 }).monthlySavings).toBe(1000);
+    expect(deriveSimInputs({ ...base, spendingTotal: 7500 }).monthlySavings).toBe(0);
+  });
+  it("changes nothing while take-home pay covers spending and the contribution", () => {
+    expect(deriveSimInputs({ ...base, spendingTotal: 5000, workplaceContributionPct: 10 }).monthlySavings).toBe(deriveSimInputs({ ...base, spendingTotal: 5000 }).monthlySavings);
+  });
+});

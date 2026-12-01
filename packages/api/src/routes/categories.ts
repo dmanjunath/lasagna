@@ -9,10 +9,11 @@ import { db } from "../lib/db.js";
 import { type AuthEnv } from "../middleware/auth.js";
 import {
   isLockedCategory,
-  categoryPatchError,
   categoryDeleteError,
-  groupPatchError,
 } from "../lib/category-admin.js";
+import { applyCategoryPatch, applyGroupPatch, parseCategoryPatch, parseGroupPatch } from "../lib/edits/categories.js";
+
+import { rowSuggestions } from "./suggestions.js";
 
 export const categoryRoutes = new Hono<AuthEnv>();
 
@@ -34,6 +35,7 @@ categoryRoutes.get("/", async (c) => {
     await seedTaxonomyForTenant(db, session.tenantId);
     [groupRows, catRows] = await fetchTaxonomy();
   }
+  const suggestions = await rowSuggestions(session.tenantId, "categories");
   const byGroup = new Map<string, typeof catRows>();
   for (const cat of catRows) {
     if (!byGroup.has(cat.groupId)) byGroup.set(cat.groupId, []);
@@ -46,6 +48,7 @@ categoryRoutes.get("/", async (c) => {
       type: g.type,
       systemKey: g.systemKey,
       sortOrder: g.sortOrder,
+      suggestion: suggestions.get(g.id) ?? null,
       categories: (byGroup.get(g.id) ?? []).map((cat) => ({
         id: cat.id,
         name: cat.name,
@@ -54,6 +57,7 @@ categoryRoutes.get("/", async (c) => {
         disabled: cat.disabledAt !== null,
         locked: isLockedCategory(cat),
         sortOrder: cat.sortOrder,
+        suggestion: suggestions.get(cat.id) ?? null,
       })),
     })),
   });
@@ -86,26 +90,12 @@ categoryRoutes.patch("/:id", async (c) => {
     where: and(eq(categories.id, id), eq(categories.tenantId, session.tenantId)),
   }).catch(() => null);
   if (!cat) return c.json({ error: "Category not found" }, 404);
-  const err = categoryPatchError(cat, body);
-  if (err) return c.json({ error: err }, 400);
-
-  const updates: Record<string, unknown> = {};
-  if (body.name !== undefined) updates.name = (body.name as string).trim();
-  if (body.emoji !== undefined) updates.emoji = body.emoji === "" || body.emoji === null ? null : String(body.emoji);
-  if (body.disabled !== undefined) updates.disabledAt = body.disabled ? new Date() : null;
-  if (body.groupId !== undefined) {
-    const group = await db.query.categoryGroups.findFirst({
-      where: and(eq(categoryGroups.id, String(body.groupId)), eq(categoryGroups.tenantId, session.tenantId)),
-    }).catch(() => null);
-    if (!group) return c.json({ error: "Unknown group" }, 400);
-    updates.groupId = group.id;
-  }
+  const parsed = await parseCategoryPatch(session.tenantId, cat, body);
+  if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+  const { updates } = parsed;
   if (Object.keys(updates).length === 0) return c.json({ category: cat });
 
-  const [row] = await db.update(categories)
-    .set(updates as any)
-    .where(and(eq(categories.id, id), eq(categories.tenantId, session.tenantId)))
-    .returning();
+  const row = await applyCategoryPatch(session.tenantId, id, updates);
   return c.json({ category: row });
 });
 
@@ -175,18 +165,12 @@ categoryRoutes.patch("/groups/:id", async (c) => {
     where: and(eq(categoryGroups.id, id), eq(categoryGroups.tenantId, session.tenantId)),
   }).catch(() => null);
   if (!group) return c.json({ error: "Group not found" }, 404);
-  const err = groupPatchError(group, body);
-  if (err) return c.json({ error: err }, 400);
-
-  const updates: Record<string, unknown> = {};
-  if (body.name !== undefined) updates.name = (body.name as string).trim();
-  if (body.type !== undefined) updates.type = body.type;
+  const parsed = parseGroupPatch(group, body);
+  if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+  const { updates } = parsed;
   if (Object.keys(updates).length === 0) return c.json({ group });
 
-  const [row] = await db.update(categoryGroups)
-    .set(updates as any)
-    .where(and(eq(categoryGroups.id, id), eq(categoryGroups.tenantId, session.tenantId)))
-    .returning();
+  const row = await applyGroupPatch(session.tenantId, id, updates);
   return c.json({ group: row });
 });
 

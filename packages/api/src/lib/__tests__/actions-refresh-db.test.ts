@@ -35,7 +35,17 @@ async function profileLockIsFree(tenantId: string): Promise<boolean> {
 /** Extra work a test makes each actions run do, such as a delay. */
 let duringInsights: (() => Promise<void>) | null = null;
 
+const planRuns: string[] = [];
+const writeSystemPlanIfDue = vi.fn(async (tenantId: string, _stopAt?: number) => {
+  planRuns.push(`plan:${tenantId}`);
+  return "fresh";
+});
+vi.mock("../financial-plan-writer.js", () => ({
+  writeSystemPlanIfDue: (id: string, stopAt?: number) => writeSystemPlanIfDue(id, stopAt),
+}));
+
 const generateInsights = vi.fn(async (tenantId: string) => {
+  planRuns.push(`insights:${tenantId}`);
   lockFreeWhenRun.push(await profileLockIsFree(tenantId));
   if (duringInsights) await duringInsights();
   return 0;
@@ -87,6 +97,8 @@ beforeEach(async () => {
   generateInsights.mockClear();
   generateSpendCuts.mockClear();
   lockFreeWhenRun.length = 0;
+  planRuns.length = 0;
+  writeSystemPlanIfDue.mockClear();
   duringInsights = null;
   if (!dbAvailable) return;
   // Both markers two days old, and no request: a stale household nobody has read.
@@ -272,5 +284,45 @@ describe("refreshTenants", () => {
     expect(await refreshTenants(ids, Date.now() + 150)).toEqual({ succeeded: 4, failed: 0, deferred: 2 });
     expect(generateInsights).toHaveBeenCalledTimes(4);
     expect(await stillQueued()).toBe(2);
+  });
+});
+
+describe("refreshTenant and the system plan", () => {
+  it("writes a claimed household's plan before its actions, with the plan's own stop time", async () => {
+    if (skip()) return;
+    await requestActionsRefresh(tenantId!);
+    expect(await refreshTenant(tenantId!, 12345)).toBe(true);
+    expect(planRuns).toEqual([`plan:${tenantId}`, `insights:${tenantId}`]);
+    expect(writeSystemPlanIfDue).toHaveBeenCalledWith(tenantId, 12345);
+  });
+
+  it("writes no plan for a household with nothing to claim", async () => {
+    if (skip()) return;
+    expect(await refreshTenant(tenantId!)).toBeNull();
+    expect(writeSystemPlanIfDue).not.toHaveBeenCalled();
+  });
+
+  it("writes no plan on a claim that runs only the spend cuts", async () => {
+    if (skip()) return;
+    // Actions fresh, spend cuts stale: the claim runs the spend cuts alone.
+    await db
+      .update(financialProfiles)
+      .set({ lastActionsGeneratedAt: new Date() })
+      .where(eq(financialProfiles.tenantId, tenantId!));
+    await requestActionsRefresh(tenantId!);
+    expect(await refreshTenant(tenantId!)).toBe(true);
+    expect(generateSpendCuts).toHaveBeenCalledTimes(1);
+    expect(writeSystemPlanIfDue).not.toHaveBeenCalled();
+  });
+
+  it("counts a plan write that failed as a failed refresh, and still runs the actions", async () => {
+    if (skip()) return;
+    writeSystemPlanIfDue.mockImplementationOnce(async (id: string) => {
+      planRuns.push(`plan:${id}`);
+      return "failed";
+    });
+    await requestActionsRefresh(tenantId!);
+    expect(await refreshTenant(tenantId!)).toBe(false);
+    expect(planRuns).toEqual([`plan:${tenantId}`, `insights:${tenantId}`]);
   });
 });

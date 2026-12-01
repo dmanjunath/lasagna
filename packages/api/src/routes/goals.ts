@@ -6,9 +6,10 @@ import {
 import { db } from "../lib/db.js";
 import { fetchAccountsWithBalances } from "../lib/account-balances.js";
 import { buildGoalAccountMap, resolveGoalAmount } from "../lib/goal-progress.js";
-import { readMonthlySpend, STABLE_SPEND_MONTHS } from "../lib/monthly-spend.js";
+import { readMonthlySpend, TYPICAL_MONTHS } from "../lib/monthly-spend.js";
 import { readUserPersonalProfile } from "../lib/profile-resolver.js";
 import { invalidatePath } from "../lib/path-generator.js";
+import { applyGoalUpdates, goalUpdatesFrom } from "../lib/edits/goals.js";
 import { type AuthEnv } from "../middleware/auth.js";
 
 export const goalRoutes = new Hono<AuthEnv>();
@@ -195,7 +196,7 @@ goalRoutes.get("/spend-baseline", async (c) => {
   const { stableMonthlyExpenses } = await readMonthlySpend(session.tenantId);
   return c.json({
     monthlySpend: stableMonthlyExpenses,
-    windowMonths: STABLE_SPEND_MONTHS,
+    windowMonths: TYPICAL_MONTHS,
   });
 });
 
@@ -341,65 +342,23 @@ goalRoutes.patch("/:id", async (c) => {
     isAutoTracked = existingLinks.length > 0;
   }
 
-  const updates: Record<string, unknown> = {};
-  if (body.name !== undefined) updates.name = body.name;
-  if (body.description !== undefined) updates.description = body.description;
-  if (nextDetails?.ok) updates.details = nextDetails.details;
-  // A described goal's target is always recomputed, so it can't drift from the
-  // description that justifies it.
-  if (computed) updates.targetAmount = String(computed.target);
-  else if (body.targetAmount !== undefined) updates.targetAmount = String(body.targetAmount);
-  if (body.monthlyContribution !== undefined)
-    updates.monthlyContribution =
-      Number(body.monthlyContribution) > 0 ? String(body.monthlyContribution) : null;
-  if (body.currentAmount !== undefined && !isAutoTracked)
-    updates.currentAmount = String(body.currentAmount);
-  if (describesItself) {
-    if (derivedDeadline !== undefined) updates.deadline = derivedDeadline;
-  } else if (body.deadline !== undefined) {
-    updates.deadline = body.deadline ? new Date(body.deadline) : null;
-  }
-  if (body.status !== undefined) {
-    updates.status = body.status;
-    if (body.status === "completed" && !existing.completedAt) {
-      updates.completedAt = new Date();
-    } else if (body.status === "active") {
-      // Reactivating a completed goal — clear the completion timestamp.
-      updates.completedAt = null;
-    }
-  }
+  const updates = goalUpdatesFrom(
+    body,
+    {
+      computedTarget: computed ? computed.target : null,
+      describesItself,
+      derivedDeadline,
+      isAutoTracked,
+      completedAt: existing.completedAt,
+    },
+    nextDetails?.ok ? { details: nextDetails.details } : undefined,
+  );
 
   if (Object.keys(updates).length === 0) {
     return c.json({ goal: existing });
   }
 
-  const [updated] = await db
-    .update(goals)
-    .set(updates)
-    .where(and(eq(goals.id, goalId), eq(goals.tenantId, session.tenantId)))
-    .returning();
-
-  // Manual amount changes are the only history events a manual goal has —
-  // record one so the progress chart has real points.
-  if (updates.currentAmount !== undefined) {
-    await db.insert(goalSnapshots).values({
-      tenantId: session.tenantId,
-      goalId,
-      value: String(updates.currentAmount),
-    });
-  }
-
-  // Only what could move this goal among the others. A contribution logged
-  // against it, or a rename, changes what the card SAYS, which is recomputed on
-  // every read anyway. Treating those as an edit would reorder the path, and
-  // pay a model to do it, every time somebody put money aside.
-  if (
-    updates.targetAmount !== undefined ||
-    updates.deadline !== undefined ||
-    updates.status !== undefined
-  ) {
-    await invalidatePath(session.tenantId, 'goal_updated');
-  }
+  const updated = await applyGoalUpdates(session.tenantId, goalId, updates);
 
   return c.json({ goal: updated });
 });

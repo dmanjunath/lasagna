@@ -15,16 +15,16 @@
 
 import { db } from "../lib/db.js";
 import {
-  financialPlans,
   goals as goalsTable,
   taxDocuments,
   eq,
-  and,
-  ne,
   desc,
   parsePropertyMetadata,
+  rentalEconomics,
 } from "@lasagna/core";
 import { fetchAccountsWithBalances } from "../lib/account-balances.js";
+import { readLatestReady, readScenarioIdentity } from "../lib/scenario-store.js";
+import { documentParts } from "../lib/scenario.js";
 import { readResolvedProfile } from "../lib/profile-resolver.js";
 import { defaultSpendingWindow, topSpendingCategories } from "../lib/spending.js";
 import type { FinancialSnapshotSection } from "./financial-snapshot.js";
@@ -62,6 +62,8 @@ export type CuratedScheduleRow = {
   spendTarget: number;
   guaranteedIncome: ScheduleRow["guaranteedIncome"];
   portfolioWithdrawal: number;
+  /** The required minimum distribution inside portfolioWithdrawal (0 before the RMD age). */
+  requiredDistribution: number;
   ltcgRealized: number;
   estimatedTax: number;
   taxFreeWithdrawal: number;
@@ -114,6 +116,7 @@ export function buildScheduleGrounding(schedule: ScheduleSection): ScheduleGroun
       spendTarget: r.spendTarget,
       guaranteedIncome: r.guaranteedIncome,
       portfolioWithdrawal: r.portfolioWithdrawal,
+      requiredDistribution: r.requiredDistribution ?? 0,
       ltcgRealized: r.ltcgRealized,
       estimatedTax: r.estimatedTax,
       taxFreeWithdrawal: r.taxFreeWithdrawal,
@@ -299,6 +302,11 @@ export interface CompactPlanGrounding {
    * section was not passed to toCompactGrounding).
    */
   schedule: ScheduleGrounding | null;
+  /**
+   * What the reader's monthly plan already funds each month (a scenario's
+   * allocations: the account and the amount). Absent when the caller has none.
+   */
+  monthlyPlan?: { account: string; amountMonthly: number }[];
 }
 
 /**
@@ -347,15 +355,6 @@ function summarizeAppliedAssumptions(
     applied.reinvestedFromSales = saleSummary.reduce((s, p) => s + p.netEquity, 0);
   }
   return Object.keys(applied).length > 0 ? applied : null;
-}
-
-function safeParse(str: string | null): { sections?: StoredSections } | null {
-  if (!str) return null;
-  try {
-    return JSON.parse(str) as { sections?: StoredSections };
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -471,10 +470,10 @@ export async function resolvePersonContext(
     )
     .catch(() => null);
 
-  // The reader's own path, as it stands. Lazily imported for the same reason as
-  // the sim inputs above, and read-only by construction: `readStoredPath`
-  // answers null rather than generating, so writing a report never reshuffles
-  // the plan the reader is walking.
+  // The reader's own journey, as it stands. Lazily imported for the same reason
+  // as the sim inputs above. `readStoredPath` never returns null and makes no
+  // model call. Its one write is the stage 5 cache row, when that stage's
+  // inputs changed. The null here is only for a failed read.
   const pathP = import("../routes/financial-path.js")
     .then((m) => m.readStoredPath(tenantId, userId))
     .catch(() => null);
@@ -515,17 +514,12 @@ export async function resolvePersonContext(
 
   const propertyRows = accts.filter((a) => a.type === "real_estate" && !excludedIds.has(a.id));
   const properties = propertyRows.map((a) => {
-    const meta = parsePropertyMetadata(a.metadata);
     const value = a.rawBalance;
     const mortgage = mortgageByProperty.get(a.id) ?? 0;
-    const monthlyRent = meta?.monthlyRent ?? null;
-    const annualInsurance = meta?.annualInsurance ?? null;
-    const annualMaintenance = meta?.annualMaintenance ?? null;
-    // Pre-compute the derived figures so the narrative cites them rather than
+    // Pre-computed derived figures so the narrative cites them rather than
     // doing (and mis-doing) its own arithmetic on the grounding.
-    const annualRent = monthlyRent != null ? monthlyRent * 12 : null;
-    const annualCarryingCosts = (annualInsurance ?? 0) + (annualMaintenance ?? 0);
-    const netAnnualRent = annualRent != null ? annualRent - annualCarryingCosts : null;
+    const { monthlyRent, annualInsurance, annualMaintenance, annualRent, annualCarryingCosts, netAnnualRent } =
+      rentalEconomics(parsePropertyMetadata(a.metadata));
     return {
       id: a.id,
       name: a.name,
@@ -650,44 +644,39 @@ export async function resolvePersonContext(
 }
 
 /**
- * Load a plan owned by (tenantId, userId) and return its compact grounding, or
- * null if the plan does not exist / is archived / belongs to someone else.
+ * Load a scenario this person may see (readScenarioIdentity: the household's
+ * Default, or one of their own) and return its latest ready version's compact
+ * grounding, or null when there is none, it is archived, or it is someone else's.
  */
 export async function resolvePlanGrounding(
   tenantId: string,
   userId: string,
   planId: string,
 ): Promise<CompactPlanGrounding | null> {
-  const [plan] = await db
-    .select({
-      id: financialPlans.id,
-      title: financialPlans.title,
-      document: financialPlans.document,
-      assumptions: financialPlans.assumptions,
-    })
-    .from(financialPlans)
-    .where(
-      and(
-        eq(financialPlans.id, planId),
-        eq(financialPlans.tenantId, tenantId),
-        eq(financialPlans.userId, userId),
-        ne(financialPlans.status, "archived"),
-      ),
-    );
-
+  const plan = await readScenarioIdentity(tenantId, userId, planId);
   if (!plan) return null;
+  const latest = await readLatestReady(plan.id);
+  if (!latest?.document) return null;
 
-  const parsed = safeParse(plan.document);
-  // Reflect the plan's active assumptions in the person context (e.g. a Social
-  // Security exclusion nulls socialSecurity), so the agent's grounding matches
-  // the regenerated document rather than reporting a benefit the plan dropped.
-  const assumptions = parseAssumptions(plan.assumptions);
+  // Reflect the version's active assumptions in the person context (e.g. a
+  // Social Security exclusion nulls socialSecurity), so the agent's grounding
+  // matches the document rather than reporting a benefit the plan dropped.
+  const legacyAssumptions = parseAssumptions(plan.assumptions);
+  const { retirement } = documentParts(latest.document, legacyAssumptions);
+  const assumptions = retirement?.assumptions ?? legacyAssumptions;
   const person = await resolvePersonContext(tenantId, userId, assumptions);
-  // The stored schedule (typed off StoredSections, which doesn't declare it) is
-  // read defensively and passed so the plan CHAT grounds on the same curated
-  // schedule the detail page shows.
-  const schedule = (parsed?.sections as { schedule?: ScheduleSection } | undefined)?.schedule ?? null;
-  return toCompactGrounding(plan.id, plan.title, parsed?.sections ?? {}, person, assumptions, schedule);
+  // A migrated report keeps its snapshot, portfolio and goals sections under
+  // `legacy`. The retirement figures and schedule come from the "In
+  // retirement" part, so chat grounds on what the scenario page shows.
+  const legacy = (latest.document.legacy?.sections ?? {}) as StoredSections;
+  const sections: StoredSections = {
+    snapshot: legacy.snapshot,
+    portfolio: legacy.portfolio,
+    goals: legacy.goals,
+    retirement: retirement?.readiness,
+  };
+  const title = plan.source === "system" ? "Default scenario" : plan.title;
+  return toCompactGrounding(plan.id, title, sections, person, assumptions, retirement?.schedule ?? null);
 }
 
 /** Parse the plan's stored `assumptions` JSON column; null on absent/invalid. */

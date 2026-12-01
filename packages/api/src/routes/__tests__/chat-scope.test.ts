@@ -126,6 +126,8 @@ vi.mock("../../lib/pii-scrubber.js", () => ({
   descrubObject: (x: unknown) => x,
   PII_DEBUG: false,
 }));
+// The plan grounding reads scenario versions (agent/__tests__/financial-plan-tool.test.ts). None of these threads is linked to one.
+vi.mock("../../services/plan-grounding.js", () => ({ resolvePlanGrounding: async () => null }));
 vi.mock("../../lib/billing.js", () => ({ resolveTenantPlan: async () => "free" }));
 vi.mock("../../lib/model-gate.js", () => ({ resolveModelLevel: () => "free" }));
 vi.mock("../../lib/activity.js", () => ({ logLlmUsage: () => {}, actualLlmCostUsd: () => undefined }));

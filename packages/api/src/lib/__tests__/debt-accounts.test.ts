@@ -40,9 +40,10 @@ vi.mock("../db.js", () => ({
   },
 }));
 
-const { resolveDebtAccounts, resolveDebtApr, creditCardPaysInFull, debtBehaviour, payoffStanding, payoffPlanForChat } = await import(
-  "../debt-accounts.js"
-);
+const {
+  resolveDebtAccounts, resolveDebtApr, creditCardPaysInFull, debtBehaviour, payoffStanding, payoffPlanForChat,
+  needsRateReason, isUserCarry, USER_CARRY_REASON,
+} = await import("../debt-accounts.js");
 
 /** A resolved card, defaulted to one we cannot classify, for the classifier tests. */
 function card(
@@ -422,4 +423,114 @@ describe("a loan's schedule is read from typed metadata too", () => {
       }) },
       "300000",
     ).then((loan) => expect(loan.termMonths).toBe(240)));
+});
+
+describe("the card balance check decides only what the bank leaves open", () => {
+  it("never overrides the user's own designation", () => {
+    expect(payoffStanding(card({ paidInFullMonthly: true, carryStatus: "carries-balance" }))).toBe("clears-monthly");
+  });
+
+  it("never overrides statement data the bank reported", () => {
+    expect(
+      debtBehaviour(card({ lastStatementBalance: 1200, lastPaymentAmount: 1200, carryStatus: "carries-balance" })),
+    ).toBe("clears-monthly");
+    expect(
+      debtBehaviour(card({ lastStatementBalance: 5000, lastPaymentAmount: 200, carryStatus: "pays-in-full" })),
+    ).toBe("revolving");
+  });
+
+  it("takes a card that pays in full off the plan, rate or no rate", () => {
+    expect(payoffStanding(card({ apr: 24.99, carryStatus: "pays-in-full" }))).toBe("clears-monthly");
+    expect(payoffStanding(card({ apr: null, carryStatus: "pays-in-full" }))).toBe("clears-monthly");
+    expect(creditCardPaysInFull(card({ carryStatus: "pays-in-full" }))).toBe(true);
+  });
+
+  it("plans a payoff for a card that carries a balance, even with no rate", () => {
+    expect(debtBehaviour(card({ apr: null, carryStatus: "carries-balance" }))).toBe("revolving");
+    expect(payoffStanding(card({ apr: null, carryStatus: "carries-balance" }))).toBe("payoff");
+  });
+
+  it("keeps a card it is not sure about off the plan whatever its rate", () => {
+    expect(payoffStanding(card({ apr: 24.99, carryStatus: "not-sure" }))).toBe("needs-rate");
+    expect(payoffStanding(card({ apr: null, carryStatus: "not-sure" }))).toBe("needs-rate");
+    expect(needsRateReason(card({ apr: 24.99, carryStatus: "not-sure" }))).toBe("unknown-carry");
+    expect(needsRateReason(card({ apr: null, carryStatus: "not-sure" }))).toBe("unknown-carry");
+  });
+
+  it("treats a card never checked exactly as before", () => {
+    expect(payoffStanding(card({ apr: 24.99, carryStatus: null }))).toBe("payoff");
+    expect(payoffStanding(card({ apr: null, carryStatus: null }))).toBe("needs-rate");
+    expect(needsRateReason(card({ apr: null }))).toBe("no-rate");
+  });
+
+  it("gives no reason for a debt that is on the plan or clears", () => {
+    expect(needsRateReason(card({ apr: 22 }))).toBeNull();
+    expect(needsRateReason(card({ paidInFullMonthly: true }))).toBeNull();
+  });
+
+  it("never applies to a loan", () => {
+    expect(payoffStanding(card({ type: "loan", apr: null, carryStatus: "not-sure" }))).toBe("payoff");
+  });
+
+  it("reads the stored check off the account row", async () => {
+    const base = { name: "Credit Card", type: "credit", subtype: "credit card", paidInFullMonthly: false, metadata: null };
+    const checked = await resolveOne({ ...base, apr: "19.9900", carryStatus: "not-sure" }, "800");
+    expect(checked.carryStatus).toBe("not-sure");
+    expect(needsRateReason(checked)).toBe("unknown-carry");
+    const garbage = await resolveOne({ ...base, apr: "19.9900", carryStatus: "maybe" }, "800");
+    expect(garbage.carryStatus).toBeNull();
+    expect(payoffStanding(garbage)).toBe("payoff");
+  });
+
+  it("never carries a card's check onto a loan", async () => {
+    const loan = await resolveOne({ carryStatus: "not-sure" }, "5000");
+    expect(loan.carryStatus).toBeNull();
+  });
+});
+
+describe("chat is told why a card is off the plan", () => {
+  it("never describes a card with a rate as missing one", () => {
+    const plan = payoffPlanForChat("needs-rate", "unknown-carry");
+    expect(plan.payoffPlan).toBe("not sure it carries a balance");
+    expect(plan.guidance).toMatch(/could not tell whether this card carries a balance/);
+    expect(plan.guidance).toMatch(/Add details/);
+    expect(plan.guidance).not.toMatch(/rate not on file|add the rate/i);
+  });
+
+  it("keeps the no-rate wording when the rate is what is missing", () => {
+    expect(payoffPlanForChat("needs-rate", "no-rate")).toEqual(payoffPlanForChat("needs-rate"));
+  });
+});
+
+describe("the user's own answer that a card carries a balance", () => {
+  const theirs = { carryStatus: "carries-balance" as const, carryByUser: true };
+
+  it("puts the card on the payoff plan, even with no rate", () => {
+    expect(debtBehaviour(card({ apr: null, ...theirs }))).toBe("revolving");
+    expect(payoffStanding(card({ apr: null, ...theirs }))).toBe("payoff");
+    expect(needsRateReason(card({ apr: null, ...theirs }))).toBeNull();
+  });
+
+  it("outranks the bank's statement, and only their paid-in-full answer outranks it", () => {
+    expect(payoffStanding(card({ lastStatementBalance: 900, lastPaymentAmount: 900, ...theirs }))).toBe("payoff");
+    expect(payoffStanding(card({ paidInFullMonthly: true, ...theirs }))).toBe("clears-monthly");
+  });
+
+  it("is told apart from the model's answer by its reason", () => {
+    expect(isUserCarry("carries-balance", USER_CARRY_REASON)).toBe(true);
+    expect(isUserCarry("carries-balance", "Interest was charged in three months.")).toBe(false);
+    expect(isUserCarry("not-sure", USER_CARRY_REASON)).toBe(false);
+    expect(isUserCarry(null, null)).toBe(false);
+  });
+
+  it("reads the answer off the account row, on credit cards only", async () => {
+    const base = { name: "Credit Card", type: "credit", subtype: "credit card", paidInFullMonthly: false, metadata: null, apr: null };
+    const answered = await resolveOne({ ...base, carryStatus: "carries-balance", carryReason: "user" }, "800");
+    expect(answered.carryByUser).toBe(true);
+    expect(payoffStanding(answered)).toBe("payoff");
+    const modelSaid = await resolveOne({ ...base, carryStatus: "carries-balance", carryReason: "Interest every month." }, "800");
+    expect(modelSaid.carryByUser).toBe(false);
+    const loan = await resolveOne({ carryStatus: "carries-balance", carryReason: "user" }, "5000");
+    expect(loan.carryByUser).toBe(false);
+  });
 });
