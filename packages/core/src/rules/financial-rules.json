@@ -1,0 +1,744 @@
+{
+  "$schema": "./financial-rules.schema.json",
+  "updated": "2026-11-30",
+  "years": {
+    "2025": {
+      "tax.standard_deduction": {
+        "topic": "tax",
+        "byFilingStatus": {
+          "single": 15000,
+          "married_joint": 30000,
+          "married_separate": 15000,
+          "head_of_household": 22500
+        },
+        "unit": "usd",
+        "source": "rp-24-40"
+      },
+      "tax.ordinary_brackets": {
+        "topic": "tax",
+        "byFilingStatus": {
+          "single": [
+            {
+              "rate": 0.1,
+              "upTo": 11925
+            },
+            {
+              "rate": 0.12,
+              "upTo": 48475
+            },
+            {
+              "rate": 0.22,
+              "upTo": 103350
+            },
+            {
+              "rate": 0.24,
+              "upTo": 197300
+            },
+            {
+              "rate": 0.32,
+              "upTo": 250525
+            },
+            {
+              "rate": 0.35,
+              "upTo": 626350
+            },
+            {
+              "rate": 0.37,
+              "upTo": null
+            }
+          ],
+          "married_joint": [
+            {
+              "rate": 0.1,
+              "upTo": 23850
+            },
+            {
+              "rate": 0.12,
+              "upTo": 96950
+            },
+            {
+              "rate": 0.22,
+              "upTo": 206700
+            },
+            {
+              "rate": 0.24,
+              "upTo": 394600
+            },
+            {
+              "rate": 0.32,
+              "upTo": 501050
+            },
+            {
+              "rate": 0.35,
+              "upTo": 751600
+            },
+            {
+              "rate": 0.37,
+              "upTo": null
+            }
+          ],
+          "married_separate": [
+            {
+              "rate": 0.1,
+              "upTo": 11925
+            },
+            {
+              "rate": 0.12,
+              "upTo": 48475
+            },
+            {
+              "rate": 0.22,
+              "upTo": 103350
+            },
+            {
+              "rate": 0.24,
+              "upTo": 197300
+            },
+            {
+              "rate": 0.32,
+              "upTo": 250525
+            },
+            {
+              "rate": 0.35,
+              "upTo": 375800
+            },
+            {
+              "rate": 0.37,
+              "upTo": null
+            }
+          ],
+          "head_of_household": [
+            {
+              "rate": 0.1,
+              "upTo": 17000
+            },
+            {
+              "rate": 0.12,
+              "upTo": 64850
+            },
+            {
+              "rate": 0.22,
+              "upTo": 103350
+            },
+            {
+              "rate": 0.24,
+              "upTo": 197300
+            },
+            {
+              "rate": 0.32,
+              "upTo": 250500
+            },
+            {
+              "rate": 0.35,
+              "upTo": 626350
+            },
+            {
+              "rate": 0.37,
+              "upTo": null
+            }
+          ]
+        },
+        "unit": "percent",
+        "source": "rp-24-40",
+        "notes": "rate is a fraction of each dollar in the band; upTo null has no upper bound"
+      },
+      "tax.ltcg_0_ceiling": {
+        "topic": "tax",
+        "byFilingStatus": {
+          "single": 48350,
+          "married_joint": 96700,
+          "married_separate": 48350,
+          "head_of_household": 64750
+        },
+        "unit": "usd",
+        "source": "rp-24-40",
+        "notes": "top of the 0% long-term capital gains band (taxable income)"
+      },
+      "tax.ltcg_15_ceiling": {
+        "topic": "tax",
+        "byFilingStatus": {
+          "single": 533400,
+          "married_joint": 600050,
+          "married_separate": 300000,
+          "head_of_household": 566700
+        },
+        "unit": "usd",
+        "source": "rp-24-40"
+      },
+      "tax.ss_taxation_thresholds": {
+        "topic": "retirement_income",
+        "byFilingStatus": {
+          "single": {
+            "from": 25000,
+            "to": 34000
+          },
+          "married_joint": {
+            "from": 32000,
+            "to": 44000
+          },
+          "married_separate": {
+            "from": 0,
+            "to": 0
+          },
+          "head_of_household": {
+            "from": 25000,
+            "to": 34000
+          }
+        },
+        "unit": "usd",
+        "source": "irs-pub-915",
+        "notes": "provisional income where up to 50% (from) and up to 85% (to) of benefits become taxable"
+      },
+      "tax.ss_wage_base": {
+        "topic": "tax",
+        "value": 176100,
+        "unit": "usd",
+        "source": "ssa-wage-base"
+      },
+      "401k.elective_deferral": {
+        "topic": "contribution_limits",
+        "value": 23500,
+        "accountType": "401k",
+        "unit": "usd_per_year",
+        "source": "rp-24-40",
+        "notes": "also 403(b) and governmental 457(b)"
+      },
+      "rmd.start_age": {
+        "topic": "rmd",
+        "value": 73,
+        "unit": "age",
+        "source": "irs-pub-590b",
+        "notes": "born 1951 to 1959 (SECURE 2.0)"
+      },
+      "rmd.start_age_born_1960_or_later": {
+        "topic": "rmd",
+        "value": 75,
+        "unit": "age",
+        "source": "irs-pub-590b"
+      },
+      "rmd.uniform_lifetime": {
+        "topic": "rmd",
+        "table": [
+          {
+            "age": 72,
+            "divisor": 27.4
+          },
+          {
+            "age": 73,
+            "divisor": 26.5
+          },
+          {
+            "age": 74,
+            "divisor": 25.5
+          },
+          {
+            "age": 75,
+            "divisor": 24.6
+          },
+          {
+            "age": 76,
+            "divisor": 23.7
+          },
+          {
+            "age": 77,
+            "divisor": 22.9
+          },
+          {
+            "age": 78,
+            "divisor": 22
+          },
+          {
+            "age": 79,
+            "divisor": 21.1
+          },
+          {
+            "age": 80,
+            "divisor": 20.2
+          },
+          {
+            "age": 81,
+            "divisor": 19.4
+          },
+          {
+            "age": 82,
+            "divisor": 18.5
+          },
+          {
+            "age": 83,
+            "divisor": 17.7
+          },
+          {
+            "age": 84,
+            "divisor": 16.8
+          },
+          {
+            "age": 85,
+            "divisor": 16
+          },
+          {
+            "age": 86,
+            "divisor": 15.2
+          },
+          {
+            "age": 87,
+            "divisor": 14.4
+          },
+          {
+            "age": 88,
+            "divisor": 13.7
+          },
+          {
+            "age": 89,
+            "divisor": 12.9
+          },
+          {
+            "age": 90,
+            "divisor": 12.2
+          },
+          {
+            "age": 91,
+            "divisor": 11.5
+          },
+          {
+            "age": 92,
+            "divisor": 10.8
+          },
+          {
+            "age": 93,
+            "divisor": 10.1
+          },
+          {
+            "age": 94,
+            "divisor": 9.5
+          },
+          {
+            "age": 95,
+            "divisor": 8.9
+          },
+          {
+            "age": 96,
+            "divisor": 8.4
+          },
+          {
+            "age": 97,
+            "divisor": 7.8
+          },
+          {
+            "age": 98,
+            "divisor": 7.3
+          },
+          {
+            "age": 99,
+            "divisor": 6.8
+          },
+          {
+            "age": 100,
+            "divisor": 6.4
+          },
+          {
+            "age": 101,
+            "divisor": 6
+          },
+          {
+            "age": 102,
+            "divisor": 5.6
+          },
+          {
+            "age": 103,
+            "divisor": 5.2
+          },
+          {
+            "age": 104,
+            "divisor": 4.9
+          },
+          {
+            "age": 105,
+            "divisor": 4.6
+          },
+          {
+            "age": 106,
+            "divisor": 4.3
+          },
+          {
+            "age": 107,
+            "divisor": 4.1
+          },
+          {
+            "age": 108,
+            "divisor": 3.9
+          },
+          {
+            "age": 109,
+            "divisor": 3.7
+          },
+          {
+            "age": 110,
+            "divisor": 3.5
+          },
+          {
+            "age": 111,
+            "divisor": 3.4
+          },
+          {
+            "age": 112,
+            "divisor": 3.3
+          },
+          {
+            "age": 113,
+            "divisor": 3.1
+          },
+          {
+            "age": 114,
+            "divisor": 3
+          },
+          {
+            "age": 115,
+            "divisor": 2.9
+          },
+          {
+            "age": 116,
+            "divisor": 2.8
+          },
+          {
+            "age": 117,
+            "divisor": 2.7
+          },
+          {
+            "age": 118,
+            "divisor": 2.5
+          },
+          {
+            "age": 119,
+            "divisor": 2.3
+          },
+          {
+            "age": 120,
+            "divisor": 2
+          }
+        ],
+        "unit": "divisor",
+        "source": "irs-pub-590b",
+        "notes": "Uniform Lifetime Table (2022 onward); the last row covers 120 and over"
+      }
+    },
+    "2026": {
+      "401k.elective_deferral": {
+        "topic": "contribution_limits",
+        "value": 24500,
+        "accountType": "401k",
+        "unit": "usd_per_year",
+        "source": "irs-notice-2025-67",
+        "notes": "also 403(b) and governmental 457(b)"
+      },
+      "401k.catch_up": {
+        "topic": "contribution_limits",
+        "value": 8000,
+        "accountType": "401k",
+        "ageMin": 50,
+        "unit": "usd_per_year",
+        "source": "irs-notice-2025-67"
+      },
+      "401k.catch_up_60_to_63": {
+        "topic": "contribution_limits",
+        "value": 11250,
+        "accountType": "401k",
+        "ageMin": 60,
+        "ageMax": 63,
+        "unit": "usd_per_year",
+        "source": "irs-notice-2025-67",
+        "notes": "replaces the age 50 catch-up at ages 60 to 63"
+      },
+      "ira.contribution_limit": {
+        "topic": "contribution_limits",
+        "value": 7500,
+        "accountType": "ira",
+        "unit": "usd_per_year",
+        "source": "irs-notice-2025-67",
+        "notes": "traditional and Roth IRAs together, per person"
+      },
+      "ira.catch_up": {
+        "topic": "contribution_limits",
+        "value": 1100,
+        "accountType": "ira",
+        "ageMin": 50,
+        "unit": "usd_per_year",
+        "source": "irs-notice-2025-67"
+      },
+      "hsa.contribution_limit": {
+        "topic": "contribution_limits",
+        "byCoverage": {
+          "self": 4400,
+          "family": 8750
+        },
+        "accountType": "hsa",
+        "unit": "usd_per_year",
+        "source": "rp-25-19"
+      },
+      "hsa.catch_up": {
+        "topic": "contribution_limits",
+        "value": 1000,
+        "accountType": "hsa",
+        "ageMin": 55,
+        "unit": "usd_per_year",
+        "source": "irs-pub-969",
+        "notes": "fixed in statute, not adjusted for inflation"
+      },
+      "annual_additions.limit": {
+        "topic": "contribution_limits",
+        "value": 72000,
+        "unit": "usd_per_year",
+        "source": "irs-notice-2025-67",
+        "notes": "section 415(c): everything put into one defined contribution plan in a year"
+      },
+      "compensation.limit": {
+        "topic": "contribution_limits",
+        "value": 360000,
+        "unit": "usd_per_year",
+        "source": "irs-notice-2025-67",
+        "notes": "section 401(a)(17): pay counted for contributions"
+      },
+      "sep_ira.contribution_rate": {
+        "topic": "contribution_limits",
+        "value": 25,
+        "accountType": "sep_ira",
+        "unit": "percent",
+        "source": "irs-pub-560",
+        "notes": "of compensation (for the self-employed, of net earnings after the deduction)"
+      },
+      "sep_ira.contribution_limit": {
+        "topic": "contribution_limits",
+        "value": 72000,
+        "accountType": "sep_ira",
+        "unit": "usd_per_year",
+        "source": "irs-pub-560"
+      },
+      "solo_401k.employee_deferral": {
+        "topic": "contribution_limits",
+        "value": 24500,
+        "accountType": "solo_401k",
+        "unit": "usd_per_year",
+        "source": "irs-pub-560"
+      },
+      "solo_401k.employer_rate": {
+        "topic": "contribution_limits",
+        "value": 25,
+        "accountType": "solo_401k",
+        "unit": "percent",
+        "source": "irs-pub-560"
+      },
+      "solo_401k.total_limit": {
+        "topic": "contribution_limits",
+        "value": 72000,
+        "accountType": "solo_401k",
+        "unit": "usd_per_year",
+        "source": "irs-pub-560"
+      },
+      "solo_401k.catch_up": {
+        "topic": "contribution_limits",
+        "value": 8000,
+        "accountType": "solo_401k",
+        "ageMin": 50,
+        "unit": "usd_per_year",
+        "source": "irs-pub-560"
+      },
+      "roth_ira.phase_out_start": {
+        "topic": "contribution_limits",
+        "byFilingStatus": {
+          "single": 153000,
+          "married_joint": 242000,
+          "married_separate": 0,
+          "head_of_household": 153000
+        },
+        "accountType": "roth_ira",
+        "unit": "usd",
+        "source": "irs-notice-2025-67",
+        "notes": "modified AGI where the Roth IRA limit starts to shrink"
+      }
+    }
+  },
+  "planning": {
+    "planning.order": {
+      "topic": "planning",
+      "table": [
+        {
+          "step": "starter-fund"
+        },
+        {
+          "step": "employer-match"
+        },
+        {
+          "step": "high-interest-debt"
+        },
+        {
+          "step": "emergency-fund"
+        },
+        {
+          "step": "invest-rate"
+        },
+        {
+          "step": "invest-multiple"
+        },
+        {
+          "step": "low-interest-debt"
+        },
+        {
+          "step": "financial-independence"
+        }
+      ],
+      "unit": "usd",
+      "source": "lasagna",
+      "notes": "the journey: where money goes first"
+    },
+    "planning.high_interest_apr": {
+      "topic": "planning",
+      "value": 8,
+      "unit": "percent",
+      "source": "lasagna",
+      "notes": "a debt at or above this APR is high interest"
+    },
+    "planning.starter_fund": {
+      "topic": "planning",
+      "value": 1000,
+      "unit": "usd",
+      "source": "lasagna"
+    },
+    "planning.emergency_fund_months": {
+      "topic": "planning",
+      "byEmploymentType": {
+        "default": 6,
+        "self_employed": 9,
+        "1099": 9
+      },
+      "unit": "months",
+      "source": "lasagna",
+      "notes": "uneven income needs a bigger cushion"
+    },
+    "planning.tax_advantaged_order": {
+      "topic": "planning",
+      "table": [
+        {
+          "account": "employer match"
+        },
+        {
+          "account": "health savings account (with a high deductible plan)"
+        },
+        {
+          "account": "IRA (Roth under its income limit, else traditional or backdoor Roth)"
+        },
+        {
+          "account": "workplace plan up to its limit"
+        },
+        {
+          "account": "taxable brokerage account"
+        }
+      ],
+      "unit": "usd",
+      "source": "lasagna",
+      "notes": "tax-advantaged accounts before a taxable brokerage account"
+    },
+    "planning.accounts_for_work": {
+      "topic": "planning",
+      "byEmploymentType": {
+        "1099": [
+          {
+            "account": "SEP IRA"
+          },
+          {
+            "account": "solo 401(k)"
+          },
+          {
+            "account": "IRA"
+          },
+          {
+            "account": "HSA"
+          }
+        ],
+        "employed": [
+          {
+            "account": "workplace plan"
+          },
+          {
+            "account": "IRA"
+          },
+          {
+            "account": "HSA"
+          }
+        ],
+        "self_employed": [
+          {
+            "account": "SEP IRA"
+          },
+          {
+            "account": "solo 401(k)"
+          },
+          {
+            "account": "IRA"
+          },
+          {
+            "account": "HSA"
+          }
+        ],
+        "retired": [
+          {
+            "account": "IRA (with earned income only)"
+          }
+        ],
+        "none": [
+          {
+            "account": "IRA (with earned income only)"
+          },
+          {
+            "account": "HSA"
+          }
+        ]
+      },
+      "unit": "usd",
+      "source": "lasagna"
+    }
+  },
+  "sources": {
+    "irs-notice-2025-67": {
+      "title": "IRS: 401(k) limit increases to $24,500 for 2026, IRA limit to $7,500",
+      "url": "https://www.irs.gov/newsroom/401k-limit-increases-to-24500-for-2026-ira-limit-increases-to-7500",
+      "retrieved": "2025-11-13"
+    },
+    "irs-pub-560": {
+      "title": "IRS Publication 560",
+      "url": "https://www.irs.gov/publications/p560",
+      "retrieved": "2025-11-13"
+    },
+    "irs-pub-590b": {
+      "title": "IRS Publication 590-B",
+      "url": "https://www.irs.gov/publications/p590b",
+      "retrieved": "2025-11-13"
+    },
+    "irs-pub-915": {
+      "title": "IRS Publication 915",
+      "url": "https://www.irs.gov/publications/p915",
+      "retrieved": "2025-11-13"
+    },
+    "irs-pub-969": {
+      "title": "IRS Publication 969",
+      "url": "https://www.irs.gov/publications/p969",
+      "retrieved": "2025-11-13"
+    },
+    "lasagna": {
+      "title": "Lasagna planning rule"
+    },
+    "rp-24-40": {
+      "title": "IRS Rev. Proc. 2024-40 (2025 inflation adjustments)",
+      "url": "https://www.irs.gov/pub/irs-drop/rp-24-40.pdf",
+      "retrieved": "2025-11-13"
+    },
+    "rp-25-19": {
+      "title": "IRS Rev. Proc. 2025-19",
+      "url": "https://www.irs.gov/pub/irs-drop/rp-25-19.pdf",
+      "retrieved": "2025-11-13"
+    },
+    "ssa-wage-base": {
+      "title": "SSA contribution and benefit base",
+      "url": "https://www.ssa.gov/oact/cola/cbb.html",
+      "retrieved": "2025-11-13"
+    }
+  }
+}

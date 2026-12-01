@@ -79,3 +79,16 @@ test('negative or invalid extra counts as none', () => {
     assert.equal(r.totalInterest, base.totalInterest);
   }
 });
+
+import { standInApr } from '../debt-payoff.js';
+
+test('standInApr: the rate on file when there is one', () => {
+  assert.equal(standInApr({ apr: 24.99, type: 'credit', subtype: 'credit card', name: 'A card' }), 24.99);
+});
+
+test('standInApr: 21.99 for a card, 6.5 for a mortgage, 8 for any other loan', () => {
+  assert.equal(standInApr({ apr: null, type: 'credit', subtype: 'credit card', name: 'A card' }), 21.99);
+  assert.equal(standInApr({ apr: null, type: 'loan', subtype: 'mortgage', name: 'Home' }), 6.5);
+  assert.equal(standInApr({ apr: null, type: 'loan', subtype: null, name: 'Synthetic Mortgage Co' }), 6.5);
+  assert.equal(standInApr({ apr: null, type: 'loan', subtype: 'auto', name: 'Car' }), 8);
+});

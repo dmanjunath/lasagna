@@ -9,6 +9,19 @@
  * order cannot change anything.
  */
 
+/**
+ * The rate a debt on the payoff plan is worked at: its own, or a stand-in when
+ * none is on file (21.99% for a card, 6.5% for a mortgage, 8% for any other
+ * loan). One definition for the Debt page and the plan's phase projector, so
+ * the two never date the same payoff differently.
+ */
+export function standInApr(d: { apr: number | null; type: string | null; subtype: string | null; name: string | null }): number {
+  if (d.apr != null) return d.apr;
+  if (d.type === 'credit') return 21.99;
+  const mortgage = d.subtype === 'mortgage' || (d.name ?? '').toLowerCase().includes('mortgage');
+  return mortgage ? 6.5 : 8;
+}
+
 export function monthsToPayOff(balance: number, payment: number, aprPercent: number | null): number {
   if (balance <= 0) return 0;
   if (payment <= 0) return Infinity;

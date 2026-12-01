@@ -1,0 +1,1 @@
+ALTER TABLE "user_profiles" ADD COLUMN "workplace_contribution_percent" numeric(5, 2);

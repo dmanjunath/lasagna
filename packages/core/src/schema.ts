@@ -12,6 +12,8 @@ import {
   unique,
   uniqueIndex,
   index,
+  primaryKey,
+  real,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -47,6 +49,25 @@ export const planStatusEnum = pgEnum("plan_status", [
   "active",
   "archived",
 ]);
+
+// What a financial_plans row is. 'retirement' is the retirement plan report
+// (routes/financial-plans.ts), and every row written before this enum existed.
+// 'financial' is a plan that splits the money left each month (api
+// lib/financial-plan.ts). Every retirement reader filters on 'retirement', so a
+// financial plan never appears among the retirement plans.
+export const financialPlanKindEnum = pgEnum("financial_plan_kind", ["retirement", "financial"]);
+
+// Who writes a financial scenario (spec §12). 'system' is the household's
+// Default scenario, written by the daily run (api lib/financial-plan-writer.ts).
+// 'user' is every scenario a person describes, and every retirement report
+// written before scenarios existed (they became user scenarios, version 1).
+export const scenarioSourceEnum = pgEnum("scenario_source", ["system", "user"]);
+
+// A scenario version's state. A write inserts its row as 'writing' before any
+// model runs, so the page can show it, a second write to the same scenario is
+// refused, and a write that dies is converged to 'failed' (api
+// lib/scenario-store.ts SCENARIO_WRITE_STALE_MS).
+export const planVersionStatusEnum = pgEnum("plan_version_status", ["writing", "ready", "failed"]);
 
 export const messageRoleEnum = pgEnum("message_role", ["user", "assistant"]);
 
@@ -149,6 +170,10 @@ export const filingStatusEnum = pgEnum("filing_status", [
   "head_of_household",
 ]);
 
+// Who set the employer match's rate and limit: the fast model reading the
+// user's own words, or the user. The model never overwrites the user's numbers.
+export const employerMatchSourceEnum = pgEnum("employer_match_source", ["model", "user"]);
+
 export const riskToleranceEnum = pgEnum("risk_tolerance", [
   "conservative",
   "moderate_conservative",
@@ -203,12 +228,25 @@ export const financialProfiles = pgTable("financial_profiles", {
   // Set when a read finds either marker above stale, cleared when the scheduled
   // run claims the refresh. Non-null means "a refresh is waiting to run".
   actionsRefreshRequestedAt: timestamp("actions_refresh_requested_at", { withTimezone: true }),
+  // Stamped when a run takes this household's system financial plan to write
+  // (api lib/financial-plan-writer.ts), before the model call, whatever the
+  // outcome. Two overlapping runs cannot both pay for one plan, and a failed
+  // write waits for the next daily run instead of retrying within this one.
+  financialPlanAttemptedAt: timestamp("financial_plan_attempted_at", { withTimezone: true }),
+  // Claimed plan writes that failed in a row, reset to 0 by one that lands.
+  // From 2, the next claim waits 3 days instead of a day (owner decision
+  // 2026-11-26), and the Plans page stops promising a plan within a day.
+  financialPlanFailures: integer("financial_plan_failures").notNull().default(0),
   // Plain-language description of what this household's tax documents show.
   // Regenerated only when the fingerprint (the documents plus the profile
   // fields the summary reads) changes, so a page view costs nothing.
   taxSummary: text("tax_summary"),
   taxSummaryFingerprint: varchar("tax_summary_fingerprint", { length: 64 }),
   taxSummaryGeneratedAt: timestamp("tax_summary_generated_at", { withTimezone: true }),
+  // Which suggestion kinds this household lets the app apply on its own
+  // ({ kind: 'auto' }). Hidden: no route or page writes it yet, and the code
+  // policy (lib/suggestion-kinds.ts) keeps every kind manual for now.
+  suggestionAutoApply: jsonb("suggestion_auto_apply").notNull().default(sql`'{}'::jsonb`),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
@@ -236,6 +274,22 @@ export const userProfiles = pgTable("user_profiles", {
   riskTolerance: riskToleranceEnum("risk_tolerance"),
   retirementAge: integer("retirement_age"),
   employerMatch: numeric("employer_match_percent", { precision: 5, scale: 2 }),
+  // What they put into their workplace retirement plan, as a percent of gross
+  // pay. Null when they have not said. Stage 2 of the journey finishes on it
+  // and stage 5 adds it to net savings (api lib/journey-stages.ts).
+  workplaceContribution: numeric("workplace_contribution_percent", { precision: 5, scale: 2 }),
+  // The employer match in the user's own words, and what it means (spec §11).
+  // Null plan = not answered. The rate is how much of each dollar they put in
+  // the employer matches, the limit is up to what percent of pay. The most the
+  // employer adds is rate x limit / 100 of pay, which `employerMatch` above is
+  // kept equal to for older clients (api lib/employer-match-write.ts).
+  hasWorkplacePlan: boolean("has_workplace_plan"),
+  employerMatchText: text("employer_match_text"),
+  employerMatchRate: numeric("employer_match_rate_pct", { precision: 5, scale: 2 }),
+  employerMatchLimit: numeric("employer_match_limit_pct", { precision: 5, scale: 2 }),
+  employerMatchSource: employerMatchSourceEnum("employer_match_source"),
+  // When the model last read the text. Null with text on file: not read yet, or the read failed.
+  employerMatchReadAt: timestamp("employer_match_read_at", { withTimezone: true }),
   hasHDHP: boolean("has_hdhp"),
   isPSLFEligible: boolean("is_pslf_eligible"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -329,6 +383,14 @@ export const accounts = pgTable("accounts", {
   // A fallback for banks that do not report statement/payment data — it makes the
   // card a transactor (off the payoff plan) regardless of what sync knows.
   paidInFullMonthly: boolean("paid_in_full_monthly").notNull().default(false),
+  // Credit cards only: the daily run's answer to "does this card carry a
+  // balance from month to month", from its last six months of transactions
+  // (lib/card-carry-check.ts). 'pays-in-full' | 'carries-balance' | 'not-sure'.
+  // Null until a check has succeeded. Read only where the user flag and the
+  // bank's statement fields leave the question open (debtBehaviour).
+  carryStatus: varchar("carry_status", { length: 20 }),
+  carryReason: text("carry_reason"),
+  carryCheckedAt: timestamp("carry_checked_at", { withTimezone: true }),
   // Debt accounts only: the real_estate account this debt is secured by
   // (e.g. mortgage → home). N debts may point at one property. Enforced
   // debt→property at the API layer; DB clears the link if the property goes.
@@ -433,6 +495,10 @@ export const holdings = pgTable(
     institutionPrice: numeric("institution_price", { precision: 19, scale: 4 }),
     institutionValue: numeric("institution_value", { precision: 19, scale: 4 }),
     costBasis: numeric("cost_basis", { precision: 19, scale: 4 }),
+    // The asset class the household set for this position (one of the
+    // portfolio's classes). Null: the app's own (ticker list, looked-up class,
+    // security type). Sync never writes it.
+    assetClass: varchar("asset_class", { length: 40 }),
     // Last time sync refreshed this position.
     snapshotAt: timestamp("snapshot_at", { withTimezone: true })
       .notNull()
@@ -988,6 +1054,23 @@ export const financialPlans = pgTable("financial_plans", {
   // freeform side converges a dead `startedAt`.
   regenStartedAt: timestamp("regen_started_at", { withTimezone: true }),
   status: planStatusEnum("status").notNull().default("draft"),
+  kind: financialPlanKindEnum("kind").notNull().default("retirement"),
+  // The household's one system financial plan, written by the daily run
+  // (api lib/financial-plan-writer.ts). At most one per tenant: the partial
+  // unique index below, which the writer's upsert targets.
+  isSystem: boolean("is_system").notNull().default(false),
+  // A user scenario's description, as the person wrote it. Null on the Default and on migrated reports.
+  scenario: text("scenario"),
+  // The scenario's source (spec §12). Backfilled from is_system by migration
+  // 0046. is_system and kind stay for the legacy retirement routes until they
+  // are removed.
+  source: scenarioSourceEnum("source").notNull().default("user"),
+  // What a user scenario was written from: the scenario and version it forked
+  // (New scenario forks the Default's latest). Null on the Default and on
+  // migrated reports. Set null if that scenario is ever hard-deleted (deletes
+  // are soft, so in practice it stays).
+  forkedFromPlanId: uuid("forked_from_plan_id").references((): AnyPgColumn => financialPlans.id, { onDelete: "set null" }),
+  forkedFromVersion: integer("forked_from_version"),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
@@ -995,6 +1078,148 @@ export const financialPlans = pgTable("financial_plans", {
     .notNull()
     .defaultNow()
     .$onUpdate(() => new Date()),
+}, (t) => [
+  uniqueIndex("financial_plans_one_system_per_tenant")
+    .on(t.tenantId)
+    .where(sql`"is_system" AND "kind" = 'financial'`),
+]);
+
+// ── Scenario versions ───────────────────────────────────────────────────────
+// Every write of a financial scenario, kept (spec §12). The latest 'ready'
+// version is what the page shows and, for the Default, what the actions are
+// written from. `document` is api lib/scenario.ts ScenarioDocument: the
+// monthly part ("Each month") and the retirement part ("In retirement"), or a
+// migrated report under `legacy`. `changes` is computed by code against the
+// version it was written from (lib/scenario.ts scenarioChanges), never by a
+// model.
+export const planVersions = pgTable(
+  "plan_versions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    planId: uuid("plan_id")
+      .notNull()
+      .references(() => financialPlans.id, { onDelete: "cascade" }),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    status: planVersionStatusEnum("status").notNull().default("ready"),
+    // Null only while writing, or when a migrated row's document did not parse.
+    document: jsonb("document").$type<Record<string, unknown>>(),
+    // first | feedback | fork | monthly | changed | migrated
+    reason: varchar("reason", { length: 20 }).notNull(),
+    // The person's feedback that asked for this version. Null otherwise.
+    feedback: text("feedback"),
+    changes: jsonb("changes").$type<string[]>().notNull().default([]),
+    // The scenario and version this one was written from (the previous
+    // version, or the forked one). A retry reads them again.
+    basePlanId: uuid("base_plan_id"),
+    baseVersion: integer("base_version"),
+    error: text("error"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    writtenAt: timestamp("written_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("plan_versions_plan_version").on(t.planId, t.version),
+    // One write at a time per scenario. The store checks first, this backs it.
+    uniqueIndex("plan_versions_one_writing").on(t.planId).where(sql`"status" = 'writing'`),
+    index("plan_versions_tenant_idx").on(t.tenantId),
+  ],
+);
+
+// ── Plan suggestions and observations (slice 7g) ───────────────────────────
+// What the plan writer agent proposes. A suggestion is one field-level edit
+// over a field the user can already edit (lib/edits/registry.ts), with one
+// item per row it touches, so each row is decided alone. An observation is
+// something no field holds, logged by type so frequent types can become
+// fields. A dismissed item is remembered: the same edit is not proposed again
+// while the field still holds the value it held then.
+export const planSuggestions = pgTable("plan_suggestions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity: varchar("entity", { length: 20 }).notNull(),
+  field: varchar("field", { length: 40 }).notNull(),
+  // Ids resolved, never the model's refs.
+  newValue: jsonb("new_value").notNull(),
+  // The bulk form's filter (ids), null for one row.
+  bulkFilter: jsonb("bulk_filter"),
+  // As the user reads it (descrubbed).
+  reason: text("reason").notNull(),
+  // [{entity, id}]: the rows the model cited.
+  evidence: jsonb("evidence").notNull().default(sql`'[]'::jsonb`),
+  sourcePlanId: uuid("source_plan_id").references(() => financialPlans.id, { onDelete: "set null" }),
+  sourceVersion: integer("source_version"),
+  // 'plan' (the plan writer, before 2026-11-30) or 'job' (the suggestions job).
+  source: varchar("source", { length: 10 }).notNull().default("plan"),
+  // What kind of fix (lib/suggestion-kinds.ts), the key auto-apply is decided by.
+  kind: varchar("kind", { length: 40 }),
+  // The model's confidence, 0 to 1. Null for the plan writer's.
+  confidence: real("confidence"),
+  // A rule offered with a bulk category change: { merchantContains, setCategoryId }.
+  rule: jsonb("rule"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const planSuggestionItems = pgTable(
+  "plan_suggestion_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    suggestionId: uuid("suggestion_id")
+      .notNull()
+      .references(() => planSuggestions.id, { onDelete: "cascade" }),
+    tenantId: uuid("tenant_id").notNull(),
+    entityId: uuid("entity_id").notNull(),
+    // The field's value when proposed: what undo restores, and what staleness compares.
+    oldValue: jsonb("old_value"),
+    // pending | approved | dismissed | stale
+    status: varchar("status", { length: 10 }).notNull(),
+    // sha256(entity, entity_id, field, new_value)
+    dedupeKey: varchar("dedupe_key", { length: 64 }).notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decidedBy: uuid("decided_by").references(() => users.id, { onDelete: "set null" }),
+    // 'user', or 'auto' once auto-apply is on (decided_by is then null).
+    decidedVia: varchar("decided_via", { length: 10 }),
+  },
+  (t) => [
+    uniqueIndex("plan_suggestion_items_tenant_dedupe").on(t.tenantId, t.dedupeKey),
+    index("plan_suggestion_items_tenant_status").on(t.tenantId, t.status),
+  ],
+);
+
+export const planObservations = pgTable(
+  "plan_observations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    type: varchar("type", { length: 32 }).notNull(),
+    text: text("text").notNull(),
+    // [{entity, id}]
+    refs: jsonb("refs").notNull().default(sql`'[]'::jsonb`),
+    planId: uuid("plan_id").references(() => financialPlans.id, { onDelete: "set null" }),
+    version: integer("version"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("plan_observations_type_created").on(t.type, t.createdAt)],
+);
+
+// One row per household for the suggestions job (lib/suggestions-job.ts): the
+// claim that keeps two runs off one household, when it last ran and landed,
+// failures in a row (backoff), what it cost, and the data key it ran on (a run
+// on unchanged data is skipped without a model call).
+export const suggestionRuns = pgTable("suggestion_runs", {
+  tenantId: uuid("tenant_id")
+    .primaryKey()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }),
+  lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  failures: integer("failures").notNull().default(0),
+  lastCostUsd: real("last_cost_usd"),
+  dataKey: varchar("data_key", { length: 64 }),
 });
 
 // ── Financial path ──────────────────────────────────────────────────────────
@@ -1173,6 +1398,41 @@ export const financialJourneys = pgTable("financial_journeys", {
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull().defaultNow().$onUpdate(() => new Date()),
 });
+
+// ── Journey state ───────────────────────────────────────────────────────────
+// The fixed 8-stage journey (api lib/journey-stages.ts) has no stored order and
+// no model output. What is stored per household is only what data cannot give:
+// the user's ticks per stage key, and stage 5's solved invest rate with the
+// digest of the simulation inputs it was solved for, recomputed only when that
+// digest changes. Old marks in financial_paths / financial_journeys are not read.
+export const journeyState = pgTable("journey_state", {
+  tenantId: uuid("tenant_id")
+    .primaryKey()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  // { [stageKey]: { markedAt: ISO string } }
+  marks: jsonb("marks").notNull().default({}),
+  investRatePct: integer("invest_rate_pct"),
+  investRateFingerprint: varchar("invest_rate_fingerprint", { length: 64 }),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+// ── Protection checklist ────────────────────────────────────────────────────
+// The journey page's Protection checklist (api lib/protection.ts). One row per
+// item a household has ticked, keyed by the item name ('will', 'term-life',
+// ...). No row means not ticked, so an untick deletes the row. Which items are
+// shown is computed from data on every read and is not stored.
+export const protectionItems = pgTable(
+  "protection_items",
+  {
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    itemKey: varchar("item_key", { length: 64 }).notNull(),
+    doneAt: timestamp("done_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.itemKey] })],
+);
 
 // ── Plan regeneration budget ────────────────────────────────────────────────
 // One row per ATTEMPT to run the expensive plan generation path, which is the

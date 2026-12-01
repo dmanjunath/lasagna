@@ -28,6 +28,14 @@ export const DEFAULT_TAXONOMY: DefaultGroup[] = [
     { systemKey: "housing", name: "Housing" },
     { systemKey: "home_improvement", name: "Home Improvement" },
   ]},
+  // Money spent on a rental property (repairs, renovations, its bills) is that
+  // property's cost, netted against its rent, not household spending
+  // (api lib/monthly-spend.ts). Any category in this group counts, so a
+  // household can keep its own categories for it here. Tenants seeded before
+  // this get it from migration 0047.
+  { systemKey: "rental_property", name: "Rental property", type: "expense", categories: [
+    { systemKey: "rental_property", name: "Rental property" },
+  ]},
   { systemKey: "bills_utilities", name: "Bills & Utilities", type: "expense", categories: [
     { systemKey: "utilities", name: "Utilities" },
     { systemKey: "internet_phone", name: "Internet & Phone" },

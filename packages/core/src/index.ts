@@ -11,3 +11,4 @@ export * from "./property-metadata.js";
 export * from "./goal-target.js";
 export * from "./billing.js";
 export * from "./taxonomy.js";
+export * from "./rules/index.js";

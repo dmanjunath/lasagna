@@ -81,3 +81,33 @@ export function parsePropertyMetadata(raw: string | null): PropertyMetadata | nu
   }
   return out;
 }
+
+/** A property's rental economics from its metadata, per year. */
+export interface RentalEconomics {
+  monthlyRent: number | null;
+  annualInsurance: number | null;
+  annualMaintenance: number | null;
+  /** monthlyRent x 12, null with no rent on file. */
+  annualRent: number | null;
+  /** Insurance plus maintenance, 0 when neither is on file. */
+  annualCarryingCosts: number;
+  /** Rent less the carrying costs, null with no rent on file. */
+  netAnnualRent: number | null;
+}
+
+/** The one reading of a property's rent and costs, so the plan grounding and the journey's money basis can never differ. */
+export function rentalEconomics(meta: PropertyMetadata | null): RentalEconomics {
+  const monthlyRent = meta?.monthlyRent ?? null;
+  const annualInsurance = meta?.annualInsurance ?? null;
+  const annualMaintenance = meta?.annualMaintenance ?? null;
+  const annualRent = monthlyRent != null ? monthlyRent * 12 : null;
+  const annualCarryingCosts = (annualInsurance ?? 0) + (annualMaintenance ?? 0);
+  return {
+    monthlyRent,
+    annualInsurance,
+    annualMaintenance,
+    annualRent,
+    annualCarryingCosts,
+    netAnnualRent: annualRent != null ? annualRent - annualCarryingCosts : null,
+  };
+}
