@@ -1,4 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
+import { SuggestionPanel } from "../components/suggestions/SuggestionPanel";
 import { useLocation } from "wouter";
 import { useAuth } from "../lib/auth";
 import { api } from "../lib/api";
@@ -44,11 +45,19 @@ import { setPasskeyRegistered } from "../lib/passkey-hint";
 import { CategoryManager } from "../components/settings/CategoryManager";
 import { RulesManager } from "../components/settings/RulesManager";
 import { OptionMenu } from "../components/common/OptionMenu";
+import { contributionLine } from "../lib/contribution";
+import {
+  ASK_LIMIT, ASK_RATE, MATCH_RATE_OPTIONS, MATCH_TEXT_MAX, MATCH_TEXT_PLACEHOLDER,
+  matchDraftFrom, matchErrors, matchFormView, matchSummary, matchUpdates, pickRate, planAnswerFrom, rateChoice,
+  type MatchDraft, type PlanAnswer, type RateChoice, type StoredMatch,
+} from "../lib/employer-match";
 import {
   Button,
   Surface,
   Field,
   Input,
+  Label,
+  Textarea,
   MoneyInput,
   Badge,
   Alert,
@@ -70,10 +79,12 @@ type FinancialProfile = {
   riskTolerance: string | null;
   retirementAge: number | null;
   employerMatchPercent: number | null;
+  /** Absent from an API older than migration 0044. */
+  workplaceContributionPercent?: number | null;
   dependentCount: number | null;
   hasHDHP: boolean | null;
   isPSLFEligible: boolean | null;
-};
+} & StoredMatch;
 
 type EditSection = "personal" | "income" | null;
 
@@ -226,6 +237,10 @@ export function Settings() {
     else select(null);
   };
 
+  // The employer match being edited (spec §11). Kept apart from the flat form,
+  // since the API reads its words on save and the panel then shows the read.
+  const [match, setMatch] = useState<MatchDraft>(() => matchDraftFrom(null));
+
   // Edit form state
   const [formData, setFormData] = useState({
     dateOfBirth: "",
@@ -233,7 +248,7 @@ export function Settings() {
     filingStatus: "",
     stateOfResidence: "",
     riskTolerance: "",
-    employerMatchPercent: "",
+    workplaceContributionPercent: "",
     retirementAge: "",
     employmentType: "w2",
     dependentCount: "",
@@ -260,6 +275,28 @@ export function Settings() {
     fetchProfile();
   }, [fetchProfile]);
 
+  // Stage 2's "Add your match details" lands on /profile?edit=income#financial:
+  // the income panel open, on the match field. The query is dropped, so a
+  // reload or Back does not reopen it.
+  const editAsked = useRef(new URLSearchParams(window.location.search).get("edit") === "income");
+  useEffect(() => {
+    if (loading || !editAsked.current) return;
+    editAsked.current = false;
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.hash}`);
+    openEdit("income");
+    // After the panel has rendered and the section's own hash scroll has run.
+    window.setTimeout(() => {
+      // The first number still missing, else the words, else the plan question.
+      const el =
+        document.querySelector<HTMLElement>(`#${MATCH_RATE_ID} [role="radio"]`) ??
+        document.getElementById(MATCH_LIMIT_ID) ??
+        document.getElementById(MATCH_TEXT_ID) ??
+        document.querySelector<HTMLElement>('[aria-label="Workplace retirement plan"] [aria-checked="true"], [aria-label="Workplace retirement plan"] button');
+      el?.scrollIntoView({ block: "center" });
+      el?.focus({ preventScroll: true });
+    }, 250);
+  }, [loading]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const openEdit = (section: EditSection) => {
     setSaveError(null);
     if (editSection === section) {
@@ -272,13 +309,14 @@ export function Settings() {
       filingStatus: profile?.filingStatus ?? "",
       stateOfResidence: profile?.stateOfResidence ?? "",
       riskTolerance: profile?.riskTolerance ?? "",
-      employerMatchPercent: profile?.employerMatchPercent?.toString() ?? "",
+      workplaceContributionPercent: profile?.workplaceContributionPercent?.toString() ?? "",
       retirementAge: profile?.retirementAge?.toString() ?? "",
       employmentType: profile?.employmentType ?? "w2",
       dependentCount: profile?.dependentCount?.toString() ?? "",
       hasHDHP: profile?.hasHDHP ?? false,
       isPSLFEligible: profile?.isPSLFEligible ?? false,
     });
+    setMatch(matchDraftFrom(profile));
     setEditSection(section);
   };
 
@@ -306,14 +344,22 @@ export function Settings() {
         updates.annualIncome = formData.annualIncome
           ? Number(formData.annualIncome)
           : null;
-        updates.employerMatchPercent = formData.employerMatchPercent
-          ? Number(formData.employerMatchPercent)
-          : null;
+        Object.assign(updates, matchUpdates(match));
+        // Sent only when the field is on screen: with no plan there is nothing to put in.
+        updates.workplaceContributionPercent =
+          formData.workplaceContributionPercent && match.plan === "yes"
+            ? Number(formData.workplaceContributionPercent)
+            : null;
         updates.employmentType = formData.employmentType || null;
       }
 
-      await api.updateFinancialProfile(updates);
+      const res = await api.updateFinancialProfile(updates);
       await fetchProfile();
+      // A save that read the match's words keeps the panel open on what was read.
+      if (res.matchRead && res.financialProfile) {
+        setMatch(matchDraftFrom(res.financialProfile));
+        return;
+      }
       setEditSection(null);
     } catch (err) {
       console.error("Failed to save profile:", err);
@@ -332,10 +378,9 @@ export function Settings() {
   const filingStatus = formatFilingStatus(profile?.filingStatus ?? null);
   const state = profile?.stateOfResidence || "Not set";
   const riskTolerance = formatRiskTolerance(profile?.riskTolerance ?? null);
-  const employerMatch =
-    profile?.employerMatchPercent != null
-      ? `${profile.employerMatchPercent}%`
-      : "Not set";
+  const planAnswer = planAnswerFrom(profile);
+  const workplacePlan = planAnswer === "yes" ? "Yes" : planAnswer === "no" ? "No" : "Not set";
+  const employerMatch = matchSummary(profile) ?? "Not set";
   const retirementAge =
     profile?.retirementAge != null ? String(profile.retirementAge) : "Not set";
   const dependents = profile?.dependentCount != null ? String(profile.dependentCount) : "Not set";
@@ -357,7 +402,19 @@ export function Settings() {
   const incomeRows: DetailRow[] = [
     { label: "Gross income", value: grossIncome, muted: grossIncome === "Not set", money: true },
     { label: "Employment type", value: formatEmployment(employmentType), muted: employmentType === "Not set" },
-    { label: "Employer match", value: employerMatch, muted: employerMatch === "Not set", money: true },
+    { label: "Workplace plan", value: workplacePlan, muted: workplacePlan === "Not set" },
+    ...(planAnswer === "yes"
+      ? [{ label: "Employer match", value: employerMatch, muted: employerMatch === "Not set", money: true, after: user ? <SuggestionPanel entityIds={[user.id]} surface="profile" fields={["employerMatchRatePct", "employerMatchLimitPct"]} className="mt-2 basis-full" /> : undefined }]
+      : []),
+    ...(planAnswer === "yes" || profile?.workplaceContributionPercent != null
+      ? [{
+          label: "Your contribution",
+          value: contributionLine(profile?.workplaceContributionPercent ?? null) ?? "Not set",
+          muted: profile?.workplaceContributionPercent == null,
+          money: true,
+          after: user ? <SuggestionPanel entityIds={[user.id]} surface="profile" fields={["workplaceContributionPercent"]} className="mt-2 basis-full" /> : undefined,
+        }]
+      : []),
   ];
 
   const initials = displayName
@@ -414,6 +471,9 @@ export function Settings() {
                 saveError={saveError}
                 onCancel={() => setEditSection(null)}
                 onSave={handleSave}
+                profile={profile}
+                match={match}
+                setMatch={setMatch}
               />
             )}
           </DetailCard>
@@ -1436,6 +1496,8 @@ interface DetailRow {
   value: string;
   muted?: boolean;
   money?: boolean;
+  /** Shown under the field, across the card (a suggestion about it). */
+  after?: React.ReactNode;
 }
 
 interface DetailCardProps {
@@ -1506,7 +1568,7 @@ function DetailCard({ icon, title, rows, loading, editable, expanded, onEdit, ch
                 {/* A phone gets one line per field, label left and value right,
                     so the card is half as tall. */}
                 {rows.map((r) => (
-                  <div key={r.label} className="flex min-w-0 items-baseline justify-between gap-4 sm:block">
+                  <div key={r.label} className={cn("flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 sm:block", r.after && "xl:col-span-2")}>
                     <div className="shrink-0 text-[14px] font-medium text-content-muted sm:text-[12.5px] sm:font-semibold">
                       {r.label}
                     </div>
@@ -1519,6 +1581,7 @@ function DetailCard({ icon, title, rows, loading, editable, expanded, onEdit, ch
                     >
                       {r.value}
                     </div>
+                    {r.after}
                   </div>
                 ))}
               </motion.div>
@@ -1983,7 +2046,7 @@ interface EditPanelProps {
     filingStatus: string;
     stateOfResidence: string;
     riskTolerance: string;
-    employerMatchPercent: string;
+    workplaceContributionPercent: string;
     retirementAge: string;
     employmentType: string;
     dependentCount: string;
@@ -2108,9 +2171,64 @@ function PersonalEditPanel({ formData, setFormData, saving, saveError, onCancel,
   );
 }
 
-function IncomeEditPanel({ formData, setFormData, saving, saveError, onCancel, onSave }: EditPanelProps) {
-  const matchNum = Number(formData.employerMatchPercent);
-  const matchError = formData.employerMatchPercent && (matchNum < 0 || matchNum > 100) ? "Between 0 and 100" : undefined;
+/** The match field's id, which stage 2's "Add your match details" (/profile?edit=income) focuses. */
+const MATCH_TEXT_ID = "employer-match-text";
+/** The match follow-ups' ids, focused by Edit and by the deep link when that number is what is missing. */
+const MATCH_RATE_ID = "employer-match-rate";
+const MATCH_LIMIT_ID = "employer-match-limit";
+
+/** A percent input with the % suffix onboarding uses, in Field's frame (label, control, error). */
+function PercentField({ id, label, error, value, max, onChange }: {
+  id: string;
+  label: string;
+  error?: string;
+  value: string;
+  max: number;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <div className="relative">
+        <Input
+          id={id}
+          type="number"
+          min={0}
+          max={max}
+          step={0.5}
+          invalid={!!error}
+          aria-describedby={error ? `${id}-desc` : undefined}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="pr-9 ui-tnum"
+        />
+        <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-sm text-content-faint" aria-hidden>%</span>
+      </div>
+      {error && (
+        <p id={`${id}-desc`} className="flex items-center gap-1.5 text-[12px] font-medium text-negative">
+          <AlertCircle className="h-3.5 w-3.5" aria-hidden />
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function IncomeEditPanel({ formData, setFormData, saving, saveError, onCancel, onSave, profile, match, setMatch }: EditPanelProps & {
+  profile: FinancialProfile | null;
+  match: MatchDraft;
+  setMatch: React.Dispatch<React.SetStateAction<MatchDraft>>;
+}) {
+  const editMatch = (patch: Partial<MatchDraft>) => setMatch((m) => ({ ...m, ...patch }));
+  const view = matchFormView(match, profile);
+  const matchError = matchErrors(match);
+  const showContribution = match.plan === "yes";
+  const contributionNum = Number(formData.workplaceContributionPercent);
+  // Blocks Save: the journey and the plan are worked out from it.
+  const contributionError =
+    showContribution && formData.workplaceContributionPercent && (contributionNum < 0 || contributionNum > 100)
+      ? "Between 0 and 100"
+      : undefined;
 
   return (
     <div className="flex flex-col gap-4">
@@ -2130,7 +2248,7 @@ function IncomeEditPanel({ formData, setFormData, saving, saveError, onCancel, o
           />
         </Field>
 
-        <Field label="Annual gross income">
+        <Field label="Annual gross income" className="xl:col-span-2">
           <MoneyInput
             type="number"
             min={0}
@@ -2143,19 +2261,105 @@ function IncomeEditPanel({ formData, setFormData, saving, saveError, onCancel, o
           />
         </Field>
 
-        <Field label="Employer match (%)" error={matchError}>
-          <Input
-            type="number"
-            min={0}
-            max={100}
-            step={0.5}
-            invalid={!!matchError}
-            value={formData.employerMatchPercent}
-            onChange={(e) => setFormData((f) => ({ ...f, employerMatchPercent: e.target.value }))}
-            placeholder="4"
-            className="ui-tnum"
+        <Field label="Workplace retirement plan" className="xl:col-span-2">
+          <SegmentedControl<PlanAnswer>
+            aria-label="Workplace retirement plan"
+            stretch={false}
+            value={match.plan}
+            onChange={(plan) => editMatch({ plan })}
+            options={[{ value: "yes", label: "Yes" }, { value: "no", label: "No" }]}
           />
         </Field>
+
+        {match.plan === "yes" && (
+          <Field
+            label="How does your employer match?"
+            className="xl:col-span-2"
+            hint={view.line ? (
+              <span aria-live="polite">
+                {view.line}
+                {view.canEdit && (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        editMatch({ editing: true });
+                        // Edit leaves the page, so focus goes to the first number it opens.
+                        window.setTimeout(() => document.querySelector<HTMLElement>(`#${MATCH_RATE_ID} [role="radio"]`)?.focus(), 30);
+                      }}
+                      aria-label="Edit employer match"
+                      className="ui-focus relative rounded-ui-sm font-semibold text-[rgb(var(--ui-brand-ink))] underline-offset-2 hover:underline before:absolute before:-inset-x-2 before:-inset-y-3 before:content-['']"
+                    >
+                      Edit
+                    </button>
+                  </>
+                )}
+              </span>
+            ) : undefined}
+          >
+            <Textarea
+              id={MATCH_TEXT_ID}
+              rows={2}
+              maxLength={MATCH_TEXT_MAX}
+              value={match.text}
+              onChange={(e) => editMatch({ text: e.target.value })}
+              placeholder={MATCH_TEXT_PLACEHOLDER}
+              className="min-h-[4.5rem] max-h-[12rem] resize-none [field-sizing:content]"
+            />
+          </Field>
+        )}
+
+        {match.plan === "yes" && view.askRate && (
+          <Field label={ASK_RATE} error={matchError.rate}>
+            <div id={MATCH_RATE_ID} className="flex flex-wrap items-center gap-2">
+              <SegmentedControl<RateChoice>
+                aria-label={ASK_RATE}
+                stretch={false}
+                value={rateChoice(match) as RateChoice}
+                onChange={(c) => editMatch(pickRate(match, c))}
+                options={MATCH_RATE_OPTIONS}
+              />
+              {rateChoice(match) === "other" && (
+                <div className="relative w-[104px]">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={200}
+                    aria-label="Match rate, percent"
+                    invalid={!!matchError.rate}
+                    value={match.rate}
+                    onChange={(e) => editMatch({ rate: e.target.value, numbersTouched: true })}
+                    className="pr-9 ui-tnum"
+                  />
+                  <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-sm text-content-faint" aria-hidden>%</span>
+                </div>
+              )}
+            </div>
+          </Field>
+        )}
+
+        {match.plan === "yes" && view.askLimit && (
+          <PercentField
+            id={MATCH_LIMIT_ID}
+            label={ASK_LIMIT}
+            error={matchError.limit}
+            value={match.limit}
+            max={100}
+            onChange={(limit) => editMatch({ limit, numbersTouched: true })}
+          />
+        )}
+
+        {showContribution && (
+          <PercentField
+            id="workplace-contribution"
+            label="How much of your pay do you put in?"
+            error={contributionError}
+            value={formData.workplaceContributionPercent}
+            max={100}
+            onChange={(v) => setFormData((f) => ({ ...f, workplaceContributionPercent: v }))}
+          />
+        )}
       </div>
 
       {saveError && (
@@ -2163,7 +2367,7 @@ function IncomeEditPanel({ formData, setFormData, saving, saveError, onCancel, o
       )}
 
       <div className="flex gap-2 pt-1">
-        <Button onClick={onSave} disabled={saving} loading={saving}>
+        <Button onClick={onSave} disabled={saving || !!contributionError || !!matchError.rate || !!matchError.limit} loading={saving}>
           {saving ? "Saving…" : "Save changes"}
         </Button>
         <Button variant="ghost" onClick={onCancel}>Cancel</Button>

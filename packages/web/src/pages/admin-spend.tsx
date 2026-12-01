@@ -81,6 +81,11 @@ export function AdminSpend() {
   const [data, setData] = useState<Spend | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [observations, setObservations] = useState<Awaited<ReturnType<typeof api.adminGetObservations>>['types'] | null>(null);
+
+  useEffect(() => {
+    api.adminGetObservations().then((r) => setObservations(r.types)).catch(() => setObservations(null));
+  }, []);
 
   const load = (d: number) => {
     setLoading(true);
@@ -249,6 +254,28 @@ export function AdminSpend() {
             </div>
           </div>
         </>
+      )}
+
+      {/* What the plan writer noticed that no field holds: a type seen often is the case for a new field. */}
+      {observations && (
+        <div className="mt-5 rounded-ui-xl border border-line bg-panel shadow-ui-sm overflow-hidden">
+          <div className="px-4 py-3 border-b border-line text-[13px] font-semibold">Plan notes by type <span className="font-normal text-content-muted">(last 30 days)</span></div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[420px]">
+              <thead><tr className="border-b border-line"><TH>Type</TH><TH right>Notes</TH><TH right>Households</TH></tr></thead>
+              <tbody>
+                {observations.map((o) => (
+                  <tr key={o.type} className="border-b border-line last:border-b-0">
+                    <TD mono={false}><span className="font-medium">{o.type}</span></TD>
+                    <TD right>{compact(o.count)}</TD>
+                    <TD right>{compact(o.households)}</TD>
+                  </tr>
+                ))}
+                {observations.length === 0 && <tr><td colSpan={3} className="px-4 py-8 text-center text-content-muted text-[13px]">No plan notes in the last 30 days.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
     </AdminShell>
   );

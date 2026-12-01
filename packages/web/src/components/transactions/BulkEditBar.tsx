@@ -25,6 +25,7 @@ export function BulkEditBar({
   onClear,
   onApply,
   variant,
+  suggestions,
 }: {
   /** floating = the phone bar over the list. toolbar = in place of the page's sticky toolbar (sm+). */
   variant: 'floating' | 'toolbar';
@@ -38,6 +39,8 @@ export function BulkEditBar({
   onSelectAll: () => void;
   onClear: () => void;
   onApply: (edit: BulkEdit) => Promise<boolean>;
+  /** The selected rows' pending plan writer suggestions, answered Yes together. */
+  suggestions?: { count: number; approve: () => void } | null;
 }) {
   const [dialog, setDialog] = useState<'rename' | 'note' | null>(null);
   const [text, setText] = useState('');
@@ -69,6 +72,7 @@ export function BulkEditBar({
     return () => { ro.disconnect(); root.style.removeProperty('--ui-toast-lift'); };
   }, [variant]);
   const actions: BulkAction[] = [
+    ...(suggestions && suggestions.count > 0 ? [{ key: 'suggestions', label: `Yes to suggestions (${suggestions.count})`, run: suggestions.approve }] : []),
     ...(anyIncluded ? [{ key: 'exclude', label: 'Exclude', run: () => onApply({ excluded: true }) }] : []),
     ...(anyExcluded ? [{ key: 'include', label: 'Include', run: () => onApply({ excluded: false }) }] : []),
     { key: 'rename', label: 'Rename', run: () => openDialog('rename') },

@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { useBodyScrollLock } from '../../lib/hooks/use-body-scroll-lock';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { usePopover } from './use-popover';
 
 export interface RowMenuItem {
   label: string;
@@ -20,60 +19,9 @@ export interface RowMenuItem {
  * or selection.
  */
 export function RowMenu({ items, label }: { items: RowMenuItem[]; label: string }) {
-  const [pos, setPos] = useState<{ top: number; left: number; up: boolean } | null>(null);
-  useBodyScrollLock(pos !== null);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const open = pos !== null;
-
-  const toggle = () => {
-    if (open) {
-      setPos(null);
-      return;
-    }
-    const r = wrapRef.current!.getBoundingClientRect();
-    // Rough menu height: 36px per item, ~16px extra for two-line disabled items.
-    const estHeight = items.length * 36 + items.filter((i) => i.disabled && i.disabledReason).length * 16 + 12;
-    const up = r.bottom + estHeight + 8 > window.innerHeight;
-    setPos({ top: up ? r.top - 4 : r.bottom + 4, left: r.right, up });
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    // Move focus into the portaled menu (it lives at the end of <body>, so Tab
-    // from the trigger would otherwise never reach it) and restore on close.
-    const trigger = document.activeElement as HTMLElement | null;
-    menuRef.current?.querySelector('button')?.focus();
-    const close = () => setPos(null);
-    // role="menu" promises arrow keys, so they move between the items.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { close(); return; }
-      const stops = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-      if (stops.length === 0) return;
-      const at = stops.indexOf(document.activeElement as HTMLButtonElement);
-      const go = (i: number) => { e.preventDefault(); stops[(i + stops.length) % stops.length].focus(); };
-      if (e.key === 'ArrowDown') go(at + 1);
-      else if (e.key === 'ArrowUp') go(at - 1);
-      else if (e.key === 'Home') go(0);
-      else if (e.key === 'End') go(stops.length - 1);
-    };
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (!wrapRef.current?.contains(t) && !menuRef.current?.contains(t)) close();
-    };
-    document.addEventListener('keydown', onKey);
-    document.addEventListener('mousedown', onDown);
-    // The menu is fixed-positioned — close rather than drift on any scroll.
-    document.addEventListener('scroll', close, true);
-    window.addEventListener('resize', close);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('scroll', close, true);
-      window.removeEventListener('resize', close);
-      trigger?.focus?.();
-    };
-  }, [open]);
+  // Rough menu height: 36px per item, ~16px extra for two-line disabled items.
+  const estHeight = items.length * 36 + items.filter((i) => i.disabled && i.disabledReason).length * 16 + 12;
+  const { pos, open, toggle, close, wrapRef, menuRef } = usePopover(estHeight);
 
   return (
     <div ref={wrapRef} className="relative inline-block" onClick={(e) => e.stopPropagation()}>
@@ -87,7 +35,7 @@ export function RowMenu({ items, label }: { items: RowMenuItem[]; label: string 
       >
         <MoreHorizontal size={16} />
       </button>
-      {open &&
+      {pos &&
         createPortal(
           <div
             ref={menuRef}
@@ -106,7 +54,7 @@ export function RowMenu({ items, label }: { items: RowMenuItem[]; label: string 
                 // aria-disabled keeps the item focusable so keyboard/SR users can
                 // still discover it (native `disabled` removes it from tab order).
                 aria-disabled={it.disabled || undefined}
-                onClick={() => { if (it.disabled) return; setPos(null); it.onSelect(); }}
+                onClick={() => { if (it.disabled) return; close(); it.onSelect(); }}
                 className={cn(
                   // A full 44px row on touch, the compact row with a mouse.
                   'w-full text-left px-3.5 py-2 text-[13px] font-medium transition-colors [@media(pointer:coarse)]:min-h-touch',

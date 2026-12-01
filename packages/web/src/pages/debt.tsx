@@ -1,11 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { CreditCard, Landmark, Pencil, ArrowRight } from 'lucide-react';
 import { api } from '../lib/api';
 import { cn, formatInstant, formatStoredMonth, keepMonthYear } from '../lib/utils';
 import { accountTypeLabel } from '../lib/account-types';
+import { loanDetailsBody, loanDetailsInitial, type LoanDetailsValues } from '../lib/loan-details';
 import { HIDDEN_AMOUNT, isAmountsHidden, isMasked } from '../lib/hide-amounts';
 import { HiddenAmount, MaskedText, MoneyInput } from '../components/uikit';
-import { compareStrategies, simulatePayoff, type PayoffResult, type PayoffStrategy } from '@lasagna/core/debt-payoff';
+import { compareStrategies, simulatePayoff, standInApr, type PayoffResult, type PayoffStrategy } from '@lasagna/core/debt-payoff';
 import { PageTitle } from '../components/ds/PageTitle';
 import { usePageContext } from '../lib/page-context';
 import { useChatStore } from '../lib/chat-store';
@@ -34,13 +35,17 @@ interface DebtAccount {
   apr: number;
   /** No rate on file, so `apr` is a stand-in. Everything built on it says so. */
   aprAssumed: boolean;
+  /** The rate on file, or null. What the details form opens on, never a stand-in. */
+  rateOnFile: number | null;
   minPayment: number;
   /** What the old fixed plan put on top of the minimum (0.8x on a high-rate
    * non-mortgage debt). Only seeds the extra-payment field. */
   suggestedExtra: number;
   payoffDate: string | null;
   planRole: 'payoff' | 'clears-monthly' | 'needs-rate';
+  needsRateReason: 'no-rate' | 'unknown-carry' | null;
   paidInFullMonthly: boolean;
+  carriesBalanceByUser: boolean;
   liabilitySource: "plaid" | "manual" | null;
   liabilityLastSyncedAt: string | null;
 }
@@ -131,7 +136,9 @@ export function Debt() {
   const [notInPlan, setNotInPlan] = useState({ amount: 0, count: 0 });
   const [hasAccounts, setHasAccounts] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [editingDebt, setEditingDebt] = useState<DebtAccount | null>(null);
+  // focus 'carry': opened from "Add details", so the form opens on how the card is paid.
+  const [editing, setEditing] = useState<{ debt: DebtAccount; focus?: 'carry' } | null>(null);
+  const openEditor = (debt: DebtAccount, focus?: 'carry') => setEditing({ debt, focus });
   // Null until the user types: the field then shows the suggested extra.
   const [extraText, setExtraText] = useState<string | null>(null);
   // What the journey puts on its current debt above the minimum. Null when the
@@ -140,16 +147,16 @@ export function Debt() {
   const [strategy, setStrategy] = useState<PayoffStrategy>('avalanche');
 
   const handleLoanDetailsSaved = () => {
-    setEditingDebt(null);
+    setEditing(null);
     setRefreshKey((k) => k + 1);
   };
 
-  const closeModal = () => setEditingDebt(null);
+  const closeModal = () => setEditing(null);
 
   useEffect(() => {
     setLoading(true);
     Promise.all([
-      api.getDebts().catch(() => ({ debts: [] as Array<{ id: string; name: string; type: string; subtype: string | null; property: { id: string; name: string } | null; balance: number; interestRate: number | null; termMonths: number | null; originationDate: string | null; minimumPayment: number; payoffDate: string | null; planRole: 'payoff' | 'clears-monthly' | 'needs-rate'; paidInFull: boolean; paidInFullMonthly: boolean; liabilitySource: "plaid" | "manual" | null; liabilityLastSyncedAt: string | null; lastUpdated: string | null }>, totalDebt: 0, debtOnPayoffPlan: undefined, monthlyInterest: 0 })),
+      api.getDebts().catch(() => ({ debts: [] as Array<{ id: string; name: string; type: string; subtype: string | null; property: { id: string; name: string } | null; balance: number; interestRate: number | null; termMonths: number | null; originationDate: string | null; minimumPayment: number; payoffDate: string | null; planRole: 'payoff' | 'clears-monthly' | 'needs-rate'; needsRateReason?: 'no-rate' | 'unknown-carry' | null; paidInFull: boolean; paidInFullMonthly: boolean; carriesBalanceByUser?: boolean; liabilitySource: "plaid" | "manual" | null; liabilityLastSyncedAt: string | null; lastUpdated: string | null }>, totalDebt: 0, debtOnPayoffPlan: undefined, monthlyInterest: 0 })),
       api.getBalances().catch(() => ({ balances: [] })),
     ]).then(([debtResult, balanceData]) => {
       setHasAccounts(balanceData.balances.length > 0);
@@ -163,7 +170,7 @@ export function Debt() {
         // outside the payoff math until the user adds the rate.
         const apr = d.planRole === 'needs-rate'
           ? 0
-          : d.interestRate ?? (d.type === 'credit' ? 21.99 : isMortgage ? 6.5 : 8.0);
+          : standInApr({ apr: d.interestRate, type: d.type, subtype: d.subtype ?? null, name: d.name ?? null });
         const minPay = d.minimumPayment;
         const isHighInterest = apr >= 7 && !isMortgage;
         const suggestedExtra = isHighInterest ? Math.round(minPay * 1.8) - minPay : 0;
@@ -177,13 +184,18 @@ export function Debt() {
           property: d.property ?? null,
           apr: Math.round(apr * 100) / 100,
           aprAssumed: d.planRole !== 'needs-rate' && d.interestRate == null,
+          rateOnFile: d.interestRate,
           minPayment: minPay,
           suggestedExtra,
           payoffDate: d.payoffDate ?? null,
           // An API older than this page sends no planRole. Read its paidInFull
           // so a deploy in either order never drops every debt off the page.
           planRole: d.planRole ?? (d.paidInFull ? 'clears-monthly' : 'payoff'),
+          // Why a needs-rate card is off the plan. An API older than this page
+          // sends no reason, and then it can only be the missing rate.
+          needsRateReason: d.planRole === 'needs-rate' ? (d.needsRateReason ?? 'no-rate') : null,
           paidInFullMonthly: d.paidInFullMonthly,
+          carriesBalanceByUser: d.carriesBalanceByUser ?? false,
           liabilitySource: d.liabilitySource ?? null,
           liabilityLastSyncedAt: d.liabilityLastSyncedAt ?? null,
         };
@@ -289,21 +301,22 @@ export function Debt() {
           minimums={minimums}
           preview={preview}
           openChat={openChat}
-          onEditDebt={setEditingDebt}
+          onEditDebt={openEditor}
         />
       ) : paidInFullCards.length > 0 || needsRateCards.length > 0 ? (
         <NoRevolvingDebtView
           paidInFullCards={paidInFullCards}
           needsRateCards={needsRateCards}
-          onEdit={setEditingDebt}
+          onEdit={openEditor}
         />
       ) : (
         <DebtFreeView openChat={openChat} />
       )}
 
-      {editingDebt && (
+      {editing && (
         <LoanDetailsModal
-          debt={editingDebt}
+          debt={editing.debt}
+          focus={editing.focus}
           onClose={closeModal}
           onSaved={handleLoanDetailsSaved}
         />
@@ -751,7 +764,7 @@ function HasDebtView({
   minimums: PayoffResult;
   preview: PayoffResult | null;
   openChat: (prompt: string, title?: string) => void;
-  onEditDebt: (debt: DebtAccount) => void;
+  onEditDebt: (debt: DebtAccount, focus?: 'carry') => void;
 }) {
   const isDemo = import.meta.env.VITE_DEMO_MODE === 'true';
 
@@ -779,8 +792,11 @@ function HasDebtView({
   // to send it to.
   const ranked = extra > 0 && debts.length > 1;
 
-  // Cards that clear every month or have no rate on file are owed but kept
-  // off the plan, so the hero names the plan's total and says what it leaves out.
+  // Cards that clear every month, have no rate on file, or that we could not
+  // tell whether they carry a balance are owed but kept off the plan, so the
+  // hero names the plan's total and says what it leaves out.
+  const noRateCount = needsRateCards.filter((d) => d.needsRateReason !== 'unknown-carry').length;
+  const unknownCarryCount = needsRateCards.length - noRateCount;
 
   return (
     <>
@@ -795,9 +811,14 @@ function HasDebtView({
             {highRateCount > 0 && (
               <PageMetaItem tone="negative" className="ui-tnum">{highRateCount} at a punishing rate</PageMetaItem>
             )}
-            {needsRateCards.length > 0 && (
+            {noRateCount > 0 && (
               <PageMetaItem tone="caution" className="ui-tnum">
-                Rate not on file for {needsRateCards.length} card{needsRateCards.length === 1 ? '' : 's'}
+                Rate not on file for {noRateCount} card{noRateCount === 1 ? '' : 's'}
+              </PageMetaItem>
+            )}
+            {unknownCarryCount > 0 && (
+              <PageMetaItem tone="caution" className="ui-tnum">
+                Balance unclear for {unknownCarryCount} card{unknownCarryCount === 1 ? '' : 's'}
               </PageMetaItem>
             )}
           </PageMeta>
@@ -1016,27 +1037,116 @@ function HasDebtView({
   );
 }
 
+// ── How the card is paid: the card details form's two-way answer ────────────
+// The user's own word on whether the card carries a balance. It outranks the
+// bank's statement fields and the daily card check (debtBehaviour), so it is
+// what "Add details" on a card we could not call asks for.
+
+type CarryAnswer = 'pays-in-full' | 'carries-balance';
+
+const CARRY_CHOICES: { value: CarryAnswer; label: string; detail: string }[] = [
+  {
+    value: 'pays-in-full',
+    label: 'I pay this in full each month',
+    detail: 'Keeps this card off your payoff plan and out of interest totals.',
+  },
+  {
+    value: 'carries-balance',
+    label: 'I carry a balance on this card',
+    detail: 'Puts this card on your payoff plan.',
+  },
+];
+
+function CarryChoice({ value, onChange }: { value: CarryAnswer | null; onChange: (v: CarryAnswer) => void }) {
+  // The payoff-order choice's keyboard model: one Tab stop, arrows move the answer.
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.key)) return;
+    e.preventDefault();
+    const next: CarryAnswer = value === 'pays-in-full' ? 'carries-balance' : 'pays-in-full';
+    onChange(next);
+    (e.currentTarget.querySelector(`[data-value="${next}"]`) as HTMLElement | null)?.focus();
+  };
+  return (
+    <div>
+      <span id="carry-choice-label" className="block pb-2 text-[13px] font-medium text-content-secondary">
+        How you pay this card
+      </span>
+      <div role="radiogroup" aria-labelledby="carry-choice-label" onKeyDown={onKeyDown} className="flex flex-col gap-2">
+        {CARRY_CHOICES.map((o, i) => {
+          const active = o.value === value;
+          return (
+            <button
+              key={o.value}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              data-value={o.value}
+              tabIndex={active || (value === null && i === 0) ? 0 : -1}
+              onClick={() => onChange(o.value)}
+              className={cn(
+                'ui-focus flex items-start gap-3 rounded-ui-lg border px-3.5 py-3 text-left transition-colors',
+                active ? 'border-brand bg-brand-softer' : 'border-line bg-panel hover:border-line-strong',
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  'mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2',
+                  active ? 'border-[rgb(var(--ui-brand-ink))]' : 'border-line-strong',
+                )}
+              >
+                {active && <span className="h-2.5 w-2.5 rounded-full bg-[rgb(var(--ui-brand-ink))]" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[14px] font-semibold text-content">{o.label}</span>
+                <span className="mt-0.5 block text-[12.5px] leading-relaxed text-content-muted">{o.detail}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // ── Loan Details Modal ────────────────────────────────────────────────────────
 
 function LoanDetailsModal({
   debt,
+  focus,
   onClose,
   onSaved,
 }: {
   debt: DebtAccount;
+  /** 'carry': open on How you pay this card instead of the first field. */
+  focus?: 'carry';
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [maturityDate, setMaturityDate] = useState("");
-  const [expectedPayoffDate, setExpectedPayoffDate] = useState("");
-  const [interestRate, setInterestRate] = useState("");
-  const [minPayment, setMinPayment] = useState("");
-  const [originationDate, setOriginationDate] = useState("");
-  const [repaymentPlanType, setRepaymentPlanType] = useState("");
-  const [purchaseApr, setPurchaseApr] = useState("");
-  const [paidInFull, setPaidInFull] = useState(debt.paidInFullMonthly);
+  // Opens on the rate and minimum on file. Save sends only what changed.
+  const [initialValues] = useState(() => loanDetailsInitial({ rateOnFile: debt.rateOnFile, minPayment: debt.minPayment }));
+  const [values, setValues] = useState<LoanDetailsValues>(initialValues);
+  const field = (k: keyof LoanDetailsValues) => ({
+    value: values[k],
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setValues((v) => ({ ...v, [k]: e.target.value })),
+  });
+  const carryRef = useRef<HTMLDivElement>(null);
+  // Runs after the Modal's own focus effect (a child's effects run first), so
+  // it takes focus from the first field.
+  useEffect(() => {
+    if (focus !== 'carry' || !carryRef.current) return;
+    carryRef.current.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')?.focus({ preventScroll: true });
+    carryRef.current.scrollIntoView({ block: 'nearest' });
+  }, [focus]);
+  // The two-way answer as stored: theirs, or null when they never gave one.
+  const initialCarry: CarryAnswer | null = debt.paidInFullMonthly
+    ? 'pays-in-full'
+    : debt.carriesBalanceByUser
+      ? 'carries-balance'
+      : null;
+  const [carryAnswer, setCarryAnswer] = useState<CarryAnswer | null>(initialCarry);
 
   const isCredit = debt.type === "credit";
   const loanType: "mortgage" | "student_loan" | "credit_card" | "other_loan" = isCredit
@@ -1056,36 +1166,23 @@ function LoanDetailsModal({
     setSaving(true);
     setError(null);
     try {
-      const body: Record<string, unknown> = { type: loanType };
-      if (loanType === "mortgage") {
-        if (maturityDate) body.maturityDate = maturityDate;
-        if (interestRate) body.interestRatePercentage = parseFloat(interestRate);
-        if (originationDate) body.originationDate = originationDate;
-      } else if (loanType === "student_loan") {
-        if (expectedPayoffDate) body.expectedPayoffDate = expectedPayoffDate;
-        if (interestRate) body.interestRatePercentage = parseFloat(interestRate);
-        if (minPayment) body.minimumPaymentAmount = parseFloat(minPayment);
-        if (repaymentPlanType) body.repaymentPlanType = repaymentPlanType;
-      } else if (loanType === "credit_card") {
-        if (minPayment) body.minimumPaymentAmount = parseFloat(minPayment);
-        if (purchaseApr)
-          body.aprs = [{ aprType: "purchase_apr", aprPercentage: parseFloat(purchaseApr) }];
-      } else {
-        if (maturityDate) body.maturityDate = maturityDate;
-        if (interestRate) body.interestRatePercentage = parseFloat(interestRate);
-        if (minPayment) body.minimumPaymentAmount = parseFloat(minPayment);
-        if (originationDate) body.originationDate = originationDate;
-      }
-      // The paid-in-full designation is an account flag, saved on its own so it
-      // never freezes Plaid sync the way a manual loan-detail edit does.
+      const body = loanDetailsBody(loanType, values, initialValues);
+      // The carry answer is an account setting, saved on its own so it never
+      // freezes Plaid sync the way a manual loan-detail edit does. Both halves
+      // go up together: the server keeps them exclusive.
       const loanDetailChanged = Object.keys(body).length > 1;
-      const paidInFullChanged = paidInFull !== debt.paidInFullMonthly;
-      if (!loanDetailChanged && !paidInFullChanged) {
-        setError("Please fill in at least one field.");
+      const carryChanged = carryAnswer !== initialCarry;
+      if (!loanDetailChanged && !carryChanged) {
+        setError("Change at least one field to save.");
         return;
       }
       if (loanDetailChanged) await api.patchLoanDetails(debt.id, body);
-      if (paidInFullChanged) await api.updateAccount(debt.id, { paidInFullMonthly: paidInFull });
+      if (carryChanged) {
+        await api.updateAccount(debt.id, {
+          paidInFullMonthly: carryAnswer === 'pays-in-full',
+          carriesBalance: carryAnswer === 'carries-balance',
+        });
+      }
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save");
@@ -1110,20 +1207,19 @@ function LoanDetailsModal({
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         {(loanType === "mortgage" || loanType === "other_loan") && (
           <Field label="Maturity / Payoff date">
-            <Input type="date" value={maturityDate} onChange={e => setMaturityDate(e.target.value)} />
+            <Input type="date" {...field('maturityDate')} />
           </Field>
         )}
         {loanType === "student_loan" && (
           <Field label="Expected payoff date">
-            <Input type="date" value={expectedPayoffDate} onChange={e => setExpectedPayoffDate(e.target.value)} />
+            <Input type="date" {...field('expectedPayoffDate')} />
           </Field>
         )}
         {loanType !== "credit_card" && (
           <Field label="Interest rate (%)">
             <Input
               type="number" step="0.01" min="0"
-              value={interestRate}
-              onChange={e => setInterestRate(e.target.value)}
+              {...field('interestRate')}
               placeholder={loanType === "mortgage" ? "e.g. 3.5" : "e.g. 6.5"}
               className="ui-tnum"
             />
@@ -1131,15 +1227,14 @@ function LoanDetailsModal({
         )}
         {(loanType === "mortgage" || loanType === "other_loan") && (
           <Field label="Origination date">
-            <Input type="date" value={originationDate} onChange={e => setOriginationDate(e.target.value)} />
+            <Input type="date" {...field('originationDate')} />
           </Field>
         )}
         {loanType === "credit_card" && (
           <Field label="Purchase APR (%)">
             <Input
               type="number" step="0.01" min="0"
-              value={purchaseApr}
-              onChange={e => setPurchaseApr(e.target.value)}
+              {...field('purchaseApr')}
               placeholder="e.g. 21.99"
               className="ui-tnum"
             />
@@ -1149,8 +1244,7 @@ function LoanDetailsModal({
           <Field label="Minimum payment ($)">
             <MoneyInput
               type="number" step="1" min="0"
-              value={minPayment}
-              onChange={e => setMinPayment(e.target.value)}
+              {...field('minPayment')}
               placeholder="e.g. 250"
               className="ui-tnum"
             />
@@ -1160,20 +1254,14 @@ function LoanDetailsModal({
           <Field label="Repayment plan">
             <Input
               type="text"
-              value={repaymentPlanType}
-              onChange={e => setRepaymentPlanType(e.target.value)}
+              {...field('repaymentPlanType')}
               placeholder="e.g. income_driven, standard"
             />
           </Field>
         )}
         {loanType === "credit_card" && (
-          <div className="border-t border-line pt-1">
-            <Toggle
-              checked={paidInFull}
-              onChange={setPaidInFull}
-              label="Clears every month"
-              description="Keeps this card off your payoff plan and out of interest totals. Turn on if you clear the statement balance each month."
-            />
+          <div ref={carryRef} className="border-t border-line pt-3">
+            <CarryChoice value={carryAnswer} onChange={setCarryAnswer} />
           </div>
         )}
 
@@ -1244,23 +1332,58 @@ function PaidInFullSection({
   );
 }
 
-// ── Rate not on file — a card we have never seen carry, with no rate ─────────
-// Not in the payoff plan (here or on the journey), because ranking it by a
-// guessed rate is what made the two disagree. Asked about once, here.
+// ── Off the plan for want of one fact: the rate, or whether it carries ──────
+// Not in the payoff plan (here or on the journey), because ranking a card on a
+// guess is what made the two disagree. Asked about once, here.
+
+const OFF_PLAN_COPY = {
+  'no-rate': {
+    heading: 'Rate not on file',
+    one: 'We do not know what this card charges, so it is not in your payoff plan. Add the rate to see where it belongs.',
+    many: 'We do not know what these cards charge, so they are not in your payoff plan. Add the rate to see where each one belongs.',
+    action: 'Add rate',
+  },
+  'unknown-carry': {
+    heading: 'Balance unclear',
+    one: 'We could not tell whether you carry a balance on this card, so it is not in your payoff plan. Add details to tell us how you pay it.',
+    many: 'We could not tell whether you carry a balance on these cards, so they are not in your payoff plan. Add details to tell us how you pay each one.',
+    action: 'Add details',
+  },
+} as const;
 
 function NeedsRateSection({
   cards, onEdit, className,
 }: {
   cards: DebtAccount[];
-  onEdit: (debt: DebtAccount) => void;
+  onEdit: (debt: DebtAccount, focus?: 'carry') => void;
+  className?: string;
+}) {
+  if (cards.length === 0) return null;
+  const noRate = cards.filter((d) => d.needsRateReason !== 'unknown-carry');
+  const unknownCarry = cards.filter((d) => d.needsRateReason === 'unknown-carry');
+  return (
+    <div className={className}>
+      <OffPlanGroup reason="no-rate" cards={noRate} onEdit={onEdit} />
+      <OffPlanGroup reason="unknown-carry" cards={unknownCarry} onEdit={onEdit} className={noRate.length > 0 ? 'mt-11' : undefined} />
+    </div>
+  );
+}
+
+function OffPlanGroup({
+  reason, cards, onEdit, className,
+}: {
+  reason: keyof typeof OFF_PLAN_COPY;
+  cards: DebtAccount[];
+  onEdit: (debt: DebtAccount, focus?: 'carry') => void;
   className?: string;
 }) {
   const isDemo = import.meta.env.VITE_DEMO_MODE === 'true';
   if (cards.length === 0) return null;
+  const copy = OFF_PLAN_COPY[reason];
   return (
     <section className={className}>
       <div className="flex items-center gap-2.5 pb-1">
-        <h2 className="font-editorial text-[19px] sm:text-[20px] font-bold tracking-[-0.02em] text-content">Rate not on file</h2>
+        <h2 className="font-editorial text-[19px] sm:text-[20px] font-bold tracking-[-0.02em] text-content">{copy.heading}</h2>
         {cards.length > 1 && (
           <span className="ml-auto text-[12px] font-semibold text-content-muted">
             {cards.length} cards
@@ -1268,9 +1391,7 @@ function NeedsRateSection({
         )}
       </div>
       <p className="max-w-[60ch] pb-3.5 text-[13px] leading-[1.5] text-content-muted">
-        {cards.length === 1
-          ? 'We do not know what this card charges, so it is not in your payoff plan. Add the rate to see where it belongs.'
-          : 'We do not know what these cards charge, so they are not in your payoff plan. Add the rate to see where each one belongs.'}
+        {cards.length === 1 ? copy.one : copy.many}
       </p>
       <ul className="cq-inline flex flex-col gap-2">
         {cards.map((d) => (
@@ -1293,10 +1414,10 @@ function NeedsRateSection({
                 variant="secondary"
                 size="sm"
                 className="shrink-0"
-                onClick={() => onEdit(d)}
-                aria-label={`Add rate for ${d.name}${d.mask ? ` ••${d.mask}` : ''}`}
+                onClick={() => onEdit(d, reason === 'unknown-carry' ? 'carry' : undefined)}
+                aria-label={`${copy.action} for ${d.name}${d.mask ? ` ••${d.mask}` : ''}`}
               >
-                Add rate
+                {copy.action}
               </Button>
             )}
           </li>
@@ -1313,7 +1434,7 @@ function NoRevolvingDebtView({
 }: {
   paidInFullCards: DebtAccount[];
   needsRateCards: DebtAccount[];
-  onEdit: (debt: DebtAccount) => void;
+  onEdit: (debt: DebtAccount, focus?: 'carry') => void;
 }) {
   const needsRate = needsRateCards.length;
   return (
@@ -1331,45 +1452,6 @@ function NoRevolvingDebtView({
         <PageActions types="debt" />
       </section>
     </>
-  );
-}
-
-// ── Toggle — the design-system switch, matching the account settings idiom ─────
-
-function Toggle({
-  checked, onChange, label, description,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  label: string;
-  description: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className="ui-focus flex w-full items-start gap-3 text-left"
-    >
-      <span className="min-w-0 flex-1">
-        <span className="block text-[14px] font-semibold text-content">{label}</span>
-        <span className="mt-0.5 block text-[12.5px] leading-relaxed text-content-muted">{description}</span>
-      </span>
-      <span
-        aria-hidden="true"
-        className={cn(
-          'relative mt-0.5 h-[22px] w-[38px] shrink-0 rounded-full transition-colors duration-150 ease-ui',
-          checked ? 'bg-brand' : 'bg-line-strong',
-        )}
-      >
-        <span
-          className="absolute top-[2px] h-[18px] w-[18px] rounded-full bg-panel shadow-ui-sm transition-[left] duration-150 ease-ui"
-          style={{ left: checked ? 18 : 2 }}
-        />
-      </span>
-    </button>
   );
 }
 

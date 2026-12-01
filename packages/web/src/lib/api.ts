@@ -1,8 +1,10 @@
-import type { Plan, PlanType, PlanStatus, PlanEdit, FinancialPlan, FinancialPlanSummary, FinancialPlanDocument, PlanAssumptions, ChatThread, Message, TaxDocument, TaxDocumentSummary, UploadResult, TaxInputResult, ExtractionResult } from "./types.js";
+import type { Plan, PlanType, PlanStatus, PlanEdit, ChatThread, Message, TaxDocument, TaxDocumentSummary, UploadResult, TaxInputResult, ExtractionResult, RetirementReadinessSection, ScheduleSection } from "./types.js";
 import { isNativeApp, getNativeToken } from "./native.js";
 import type { GoalDetails } from "@lasagna/core/goal-target";
 import type { ApiActionRow } from "./action-rows";
+import type { StoredMatch, matchUpdates } from "./employer-match";
 import { viewerTimeZone } from "./utils";
+import type { PlanGuess, SuggestionsList } from "./suggestions";
 
 export const API_BASE = import.meta.env.VITE_API_URL || "";
 
@@ -42,12 +44,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const message = (body as { error?: string }).error || res.statusText;
+    // A refusal the caller acts on by kind (e.g. "missing-version") carries a code.
+    const code = (body as { code?: string }).code;
     if (res.status === 502 || res.status === 503) {
       throw new Error("Server is temporarily unavailable. Please try again.");
     }
     // Carry the status so a caller can tell a rejected credential (401) from a
     // failure that belongs to the whole form.
-    throw Object.assign(new Error(message), { status: res.status });
+    throw Object.assign(new Error(message), { status: res.status, ...(code ? { code } : {}) });
   }
   return res.json() as Promise<T>;
 }
@@ -145,6 +149,197 @@ export interface FinancialPath {
       retirementAge: number;
     } | null;
   };
+  /** The 8 fixed stages, in order. The fields above are the old shape, mapped from these. */
+  stages: Array<{
+    key: string;
+    /** 1 based. */
+    order: number;
+    title: string;
+    subtitle: string | null;
+    /** What `target` and `current` are in. Null on a stage with no figure. */
+    unit: 'usd' | 'pct' | null;
+    target: number | null;
+    current: number | null;
+    /** 0 to 100, or null with no target. 100 on a done stage. */
+    progress: number | null;
+    status: 'done' | 'current' | 'upcoming' | 'ongoing';
+    markedByUser: boolean;
+  }>;
+  currentStageKey: string;
+  rateSource: 'investments' | 'savings';
+  /** Stage 2 asks for the employer match's numbers while one is unknown. Absent on an older API. */
+  matchDetailsMissing?: boolean;
+  /** The Protection checklist: the items that apply, each ticked or not. Absent on an older API. */
+  protection?: Array<{ key: string; item: string; title: string; detail: string; done: boolean }>;
+  /** Goals the current stage holds. Absent on an older API. */
+  unlockedGoals?: Array<{ id: string; name: string; monthlyContribution: number | null }>;
+  /** When the Default plan starts each stage it has not started yet ("2027-06"), and with how much a month. Absent on an older API. */
+  planStarts?: Partial<Record<string, { month: string; monthly: number }>>;
+}
+
+/** An action the household marked done that serves a journey stage. */
+export interface DoneAction {
+  id: string;
+  title: string;
+  pathStepKey: string;
+  actedOnAt: string;
+}
+
+/** The household's system financial plan, as GET /plans/financial serves it. Mirrors api lib/financial-plan.ts FinancialPlanView. */
+export interface FinancialPlanView {
+  summary: string;
+  monthlyFreeCash: number;
+  allocatedMonthly: number;
+  writtenAt: string;
+  groups: Array<{
+    purpose: string;
+    kind: 'stage' | 'goal' | 'protection' | 'new-goal';
+    title: string;
+    step: number | null;
+    totalMonthly: number;
+    allocations: Array<{ amountMonthly: number; account: string; why: string }>;
+    /** A new goal's category, target and date (kind 'new-goal'). Null on every other kind. */
+    newGoal: { category: string; targetAmount: number | null; wantedBy: string | null } | null;
+  }>;
+  timeline: Array<{ when: string; milestone: string }>;
+}
+
+// 'pending': no plan write has failed yet. 'delayed': one has, and retries may be 3 days apart.
+export type FinancialPlanWaiting = 'needs-accounts' | 'needs-spending' | 'pending' | 'delayed';
+export type FinancialPlanResponse =
+  | { status: 'ready'; plan: FinancialPlanView }
+  | { status: FinancialPlanWaiting; plan: null };
+
+// Financial scenarios, as /api/scenarios serves them. Mirrors api lib/scenario-read.ts and lib/scenario-view.ts.
+export type DefaultWaiting = FinancialPlanWaiting;
+export type VersionReason = 'first' | 'feedback' | 'fork' | 'monthly' | 'changed' | 'migrated';
+export type VersionStatus = 'writing' | 'ready' | 'failed';
+export type ScenarioGroup = FinancialPlanView['groups'][number];
+
+export interface ScenarioHeadline {
+  putToWorkMonthly: number | null;
+  monthlyFreeCash: number | null;
+  successRate: number | null;
+  moneyLastsToAge: number | null;
+  planThroughAge: number | null;
+  balanceAtRetirement: number | null;
+  /** The first age the 25th percentile path runs out (weak markets). Null when it lasts or was not computed. */
+  cautiousLastsToAge: number | null;
+  /** Weak markets alone (the fan chart's marker). Absent from an API before it. */
+  weakMarketsLastsToAge?: number | null;
+}
+export interface ScenarioSource { planId: string; title: string; version: number | null; isDefault: boolean }
+export interface ScenarioRow {
+  id: string;
+  title: string;
+  scenario: string | null;
+  source: ScenarioSource | null;
+  updatedAt: string;
+  versionCount: number;
+  /** The ready versions, newest first (a failed one can sit between two). */
+  readyVersions: number[];
+  latest: { version: number; status: VersionStatus } | null;
+}
+export type DefaultCard =
+  | {
+      status: 'ready'; id: string; version: number; writtenAt: string; summary: string; allocatedMonthly: number | null; monthlyFreeCash: number | null; successRate: number | null;
+      /** The plan's phases when it has two or more, and the one they are in now. Absent on an older API. */
+      phases?: Array<Pick<PlanPhaseView, 'key' | 'title' | 'startsMonth' | 'endsMonth' | 'endsWhen'>>;
+      currentPhase?: number;
+    }
+  | { status: DefaultWaiting };
+export interface ScenarioListResponse { default: DefaultCard; scenarios: ScenarioRow[]; nextWriteAt: string | null }
+export interface ScenarioVersionSummary {
+  version: number; status: VersionStatus; writtenAt: string; reason: VersionReason; feedback: string | null; firstChange: string | null; baseVersion: number | null;
+}
+export interface ScenarioRetirementView {
+  notComputable: boolean;
+  readiness: RetirementReadinessSection;
+  schedule: ScheduleSection | null;
+  assumes: { retirementAge: number; monthlySpend: number } | null;
+  thingsToWatch: Array<{ title: string; detail: string }>;
+  /** A caption under the projection, or null (a scenario with a one-time purchase the simulation is not told about). */
+  note: string | null;
+  /** "What moves your odds" (slice 7e). Absent from an API before it. */
+  levers?: ScenarioLever[];
+}
+/** One rerun of the plan with one change (api services/what-if-section.ts). `successRate` null: measured as tax, not odds. */
+export interface ScenarioLever {
+  key: 'retire-later' | 'retire-earlier' | 'spend-less' | 'mortgage-extra' | 'roth-first';
+  label: string;
+  successRate: number | null;
+  delta: number | null;
+  detail: string | null;
+}
+export type ScenarioCompareKey = 'off' | 'default' | 'latest' | `v${number}`;
+export interface ScenarioCompare { options: Array<{ key: ScenarioCompareKey; label: string }>; selected: ScenarioCompareKey }
+export interface ScenarioVersionView {
+  version: number; writtenAt: string; reason: VersionReason; feedback: string | null; changes: string[];
+  headline: ScenarioHeadline; monthly: FinancialPlanView | null; retirement: ScenarioRetirementView | null; legacyHtml: string | null;
+  /** The plan document (slice 7a). Null for a freeform report, or from an API before it. */
+  plan: ScenarioPlanView | null;
+}
+// The plan document (slice 7a). Mirrors api lib/plan-view.ts PlanDocumentView.
+export type PlanSectionKey = 'summary' | 'now' | 'stand' | 'goals' | 'phases' | 'readiness' | 'dives' | 'risks' | 'assumptions';
+export type PlanEndsWhen = { kind: 'stage-done'; stage: string } | { kind: 'goal-reached'; goal: string } | { kind: 'debt-paid'; debt: string; label?: string } | { kind: 'ongoing' };
+export interface PlanPhaseView {
+  key: string; title: string; focus: string; endsWhen: PlanEndsWhen; startsMonth: string; endsMonth: string | null;
+  freeCash: number; allocatedMonthly: number; groups: ScenarioGroup[];
+  /** When it ends, in words from the stage's done condition ("your full 4% match is set up"). Null when it runs on. */
+  endsLine: string | null;
+}
+export interface PlanNowStep { key: string; purpose: string; title: string; detail: string; amountMonthly: number | null; source: 'allocation' | 'protection' | 'dive' | 'data-gap' | 'spending' }
+export interface PlanGoalLine {
+  key: string; kind: 'goal' | 'new-goal' | 'retirement'; name: string; priority: number; why: string | null; target: number; saved: number;
+  wantedBy: string | null; unlockPhase: number | null; requiredMonthly: number | null; fundedMonthly: number; reachMonth: string | null; onTrack: boolean | null;
+}
+export interface PlanRisk { key: string; severity: 'caution' | 'negative'; title: string; detail: string; /** Null for a plain note (no badge, not counted). */ covered: boolean | null; link: { label: string; href?: string; section?: PlanSectionKey } | null }
+export interface PlanAssumption {
+  key: string; label: string; value: string; href: string | null; info: string | null;
+  /** A plan writer suggestion the plan used (label is its subject, value its change, info its reason). */
+  guess?: PlanGuess;
+  /** An observation: label is its type, value its text. */
+  note?: true;
+}
+export interface PlanDive {
+  kind: string; severity: number; facts: Record<string, number>; analysis: string;
+  recommendations: Array<{ title: string; detail: string; quantifiedImpact?: string; purpose: string | null; when: string | null }>;
+  ideas: Array<{ title: string; detail: string }>; factsHash: string;
+}
+export interface PlanStand {
+  /** Paychecks plus rent. `rentalMonthly` is the rent in it, absent on an older API. */
+  takeHomeMonthly: number; rentalMonthly?: number; spendingMonthly: number | null; freeCashMonthly: number; netWorth: number;
+  /** What they own and owe, Home's figures rounded once. Absent on an older API. */
+  assetsTotal?: number; debtsTotal?: number;
+  assets: Array<{ key: string; label: string; value: number }>; debts: Array<{ key: string; label: string; value: number }>;
+}
+/** The journey stage they are on now, live. Every stage before it is done. */
+export interface PlanJourneyPosition { order: number; title: string }
+/** One journey step in Where you are: the journey's status, the step's own measure, and the plan phase (1 based) that funds it. */
+export interface PlanProgressRow {
+  key: string; order: number; title: string; status: 'done' | 'now' | 'upcoming';
+  evidence: string; bar: number | null; met: boolean; phase: number | null;
+}
+export interface ScenarioPlanView {
+  healedFrom: 2 | null; summary: string | null; phases: PlanPhaseView[]; currentPhase: number; nowSteps: PlanNowStep[];
+  /** Where they are on the journey now (the same view as the journey page). Absent on an older API. */
+  position?: PlanJourneyPosition | null;
+  /** The Summary's first line in plain words with the figures, built by code. Absent on an older API. */
+  positionLine?: string | null;
+  /** Every journey step with its own measure. Absent on an older API. */
+  progress?: PlanProgressRow[];
+  stand: PlanStand | null; goals: PlanGoalLine[]; risks: PlanRisk[]; assumptions: PlanAssumption[]; dives: PlanDive[];
+  legacyTimeline: Array<{ when: string; milestone: string }>;
+}
+export interface ScenarioDetailResponse {
+  id: string; isDefault: boolean; title: string; scenario: string | null; source: ScenarioSource | null;
+  versions: ScenarioVersionSummary[]; shown: ScenarioVersionView | null;
+  writing: { version: number } | null; failed: { version: number } | null;
+  defaultHeadline: ScenarioHeadline | null; nextWriteAt: string | null; canCreate: boolean;
+  /** Compare with (slice 7e). Absent from an API before it. */
+  compare?: ScenarioCompare;
+  /** The version this one is compared with, or null with Compare off. */
+  baseline?: { key: ScenarioCompareKey; label: string; view: ScenarioVersionView } | null;
 }
 
 /** A total and how many accounts make it up. Mirrors api lib/facts.ts. */
@@ -431,8 +626,12 @@ export const api = {
         minimumPayment: number;
         payoffDate: string | null;
         planRole: "payoff" | "clears-monthly" | "needs-rate";
+        /** Why a needs-rate card is off the plan. Absent on an older API: read it as "no-rate". */
+        needsRateReason?: "no-rate" | "unknown-carry" | null;
         paidInFull: boolean;
         paidInFullMonthly: boolean;
+        /** The user's own "I carry a balance on this card". Absent on an older API: read it as false. */
+        carriesBalanceByUser?: boolean;
         liabilitySource: "plaid" | "manual" | null;
         liabilityLastSyncedAt: string | null;
         lastUpdated: string | null;
@@ -546,70 +745,31 @@ export const api = {
   clonePlan: (id: string) =>
     request<{ plan: Plan }>(`/plans/${id}/clone`, { method: "POST" }),
 
-  // Financial Plans (advisor-grade documents — distinct from the chat Plans above)
-  listFinancialPlans: () =>
-    request<{ plans: FinancialPlanSummary[] }>("/financial-plans"),
+  /** The household's system financial plan ("Your plan"). Read-only. */
+  getSystemPlan: () => request<FinancialPlanResponse>("/plans/financial"),
 
-  getFinancialPlan: (id: string) =>
-    request<FinancialPlan>(`/financial-plans/${id}`),
-
-  createFinancialPlan: (title?: string, type?: "structured" | "freeform") =>
-    request<{ plan: FinancialPlan }>("/financial-plans", {
-      method: "POST",
-      body: JSON.stringify({ ...(title ? { title } : {}), ...(type ? { type } : {}) }),
-    }),
-
-  // Freeform experiment: send feedback; the model revises its own report in the
-  // background (response returns immediately with status "revising").
-  sendPlanFeedback: (id: string, feedback: string) =>
-    request<{ document: FinancialPlanDocument }>(`/financial-plans/${id}/feedback`, {
-      method: "POST",
-      body: JSON.stringify({ feedback }),
-    }),
-
-  // Re-kick a failed freeform generation.
-  regenerateFreeformReport: (id: string) =>
-    request<{ document: FinancialPlanDocument }>(`/financial-plans/${id}/regenerate`, {
-      method: "POST",
-    }),
-
-  renameFinancialPlan: (id: string, title: string) =>
-    request<{ id: string; title: string }>(`/financial-plans/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ title }),
-    }),
-
-  deleteFinancialPlan: (id: string) =>
-    request(`/financial-plans/${id}`, { method: "DELETE" }),
-
-  // Update a plan's assumptions (a value sets a field, null clears it) and
-  // regenerate the plan document. Used by the "Assumptions applied" chip remove.
-  updateFinancialPlanAssumptions: (
-    id: string,
-    patch:
-      | { [K in keyof PlanAssumptions]?: PlanAssumptions[K] | null }
-      | { unsellPropertyAccountId: string },
-  ) =>
-    request<{
-      success: boolean;
-      assumptions: PlanAssumptions | null;
-      regenerated: boolean;
-      document: FinancialPlanDocument | null;
-    }>(`/financial-plans/${id}/assumptions`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    }),
+  listScenarios: () => request<ScenarioListResponse>("/scenarios"),
+  getScenario: (id: string, version?: number, compare?: ScenarioCompareKey) => {
+    const q = new URLSearchParams();
+    if (version) q.set("v", String(version));
+    if (compare) q.set("compare", compare);
+    const qs = q.toString();
+    return request<ScenarioDetailResponse>(`/scenarios/${id}${qs ? `?${qs}` : ""}`);
+  },
+  createScenario: (body: { scenario: string; mode: "new" | "fork"; from?: { planId: string; version?: number } }) =>
+    request<{ id: string; version: number }>("/scenarios", { method: "POST", body: JSON.stringify(body) }),
+  scenarioFeedback: (id: string, feedback: string) =>
+    request<{ id: string; version: number }>(`/scenarios/${id}/feedback`, { method: "POST", body: JSON.stringify({ feedback }) }),
+  retryScenario: (id: string) => request<{ id: string; version: number }>(`/scenarios/${id}/retry`, { method: "POST" }),
+  renameScenario: (id: string, title: string) =>
+    request<{ id: string; title: string }>(`/scenarios/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
+  deleteScenario: (id: string) => request<{ ok: true }>(`/scenarios/${id}`, { method: "DELETE" }),
 
   // Threads
   getThreads: (planId?: string) =>
     request<{ threads: ChatThread[] }>(
       planId ? `/threads?planId=${planId}` : "/threads"
     ),
-
-  // Threads scoped to a NEW Financial Plan document (financial_plans table),
-  // distinct from the legacy planId linkage above.
-  getFinancialPlanThreads: (financialPlanId: string) =>
-    request<{ threads: ChatThread[] }>(`/threads?financialPlanId=${financialPlanId}`),
 
   getThread: (id: string) =>
     request<{ thread: ChatThread; messages: Message[] }>(`/threads/${id}`),
@@ -748,10 +908,12 @@ export const api = {
         riskTolerance: string | null;
         retirementAge: number | null;
         employerMatchPercent: number | null;
+        /** Percent of gross pay into their workplace plan. Absent from an API older than migration 0044. */
+        workplaceContributionPercent?: number | null;
         dependentCount: number | null;
         hasHDHP: boolean | null;
         isPSLFEligible: boolean | null;
-      } | null;
+      } & StoredMatch | null;
     }>("/settings/financial-profile"),
 
   updateFinancialProfile: (data: {
@@ -763,11 +925,13 @@ export const api = {
     riskTolerance?: string | null;
     retirementAge?: number | null;
     employerMatchPercent?: number | null;
+    workplaceContributionPercent?: number | null;
     dependentCount?: number | null;
     hasHDHP?: boolean | null;
     isPSLFEligible?: boolean | null;
-  }) =>
-    request<{ ok: boolean }>("/settings/financial-profile", {
+  } & ReturnType<typeof matchUpdates>) =>
+    // `financialProfile` and `matchRead` are absent from an API older than migration 0045.
+    request<{ ok: boolean; financialProfile?: StoredMatch & Record<string, unknown>; matchRead?: boolean }>("/settings/financial-profile", {
       method: "PATCH",
       body: JSON.stringify(data),
     }),
@@ -897,6 +1061,8 @@ export const api = {
       { method: "POST", body: JSON.stringify({ days }) },
     ),
 
+  adminGetObservations: () =>
+    request<{ since: string; types: Array<{ type: string; count: number; households: number }> }>("/admin/observations"),
   adminGetSpend: (days: number) =>
     request<{
       days: number;
@@ -964,6 +1130,9 @@ export const api = {
 
   actOnInsight: (id: string) =>
     request<{ ok: boolean }>(`/insights/${id}/acted`, { method: "POST" }),
+
+  // The actions marked done that serve a journey stage, newest first.
+  getDoneInsights: () => request<{ insights: DoneAction[] }>('/insights/done'),
 
   snoozeInsight: (id: string, hours = 24) =>
     request<{ ok: boolean; snoozedUntil: string }>(`/insights/${id}/snooze`, {
@@ -1159,6 +1328,18 @@ export const api = {
   applyRule: (id: string, excludeIds: string[] = []) =>
     request<{ updated: number }>(`/rules/${id}/apply`, { method: 'POST', body: JSON.stringify({ excludeIds }) }),
 
+  // The plan writer's suggestions (routes/suggestions.ts). One state over them lives in hooks/useSuggestions.ts.
+  listSuggestions: () => request<SuggestionsList>('/suggestions'),
+  /** Answered in the last 30 days, newest first, with whether Undo is still open (7 days). */
+  listSuggestionHistory: () => request<SuggestionsList>('/suggestions?status=history'),
+  /** The asset class the household sets on one position, or null for the app's own. */
+  setHoldingClass: (id: string, assetClass: string | null) =>
+    request<{ ok: true; assetClass: string | null }>(`/portfolio/holdings/${id}`, { method: 'PATCH', body: JSON.stringify({ assetClass }) }),
+  decideSuggestion: (id: string, action: 'approve' | 'dismiss' | 'undo') =>
+    request<{ ok: true }>(`/suggestions/items/${id}/${action}`, { method: 'POST' }),
+  bulkSuggestions: (body: { action: 'approve' | 'dismiss'; itemIds?: string[]; suggestionId?: string }) =>
+    request<{ ok: boolean; decided: string[]; stale: string[]; forbidden: string[]; missing: string[]; rule?: 'created' | 'exists' | 'refused' }>('/suggestions/bulk', { method: 'POST', body: JSON.stringify(body) }),
+
   queryTransactions: (body: TxnQueryBody) =>
     request<TxnQueryListResponse | TxnQueryGroupsResponse>('/transactions/query', {
       method: 'POST',
@@ -1222,16 +1403,19 @@ export const api = {
   // The user's own financial path — the steps that apply to them, sized.
   getFinancialPath: () => request<FinancialPath>('/financial-path'),
 
-  // Where this person stands on one step of their path. Returns the whole path
-  // as it stands after the mark, including any regeneration the mark triggered,
-  // so nothing renders a path that disagrees with the tick just made.
-  // `note` left out leaves the stored note alone. Undo and "put back" say where
-  // you stand and say nothing about what you wrote, so sending an empty string
-  // for them would erase the sentence they typed when they marked the step.
-  markPathStep: (stepId: string, status: 'pending' | 'done' | 'not_applicable', note?: string) =>
-    request<FinancialPath>(`/financial-path/steps/${encodeURIComponent(stepId)}`, {
+  // Tick a stage done, or take the tick away. Returns the whole journey as it
+  // stands after the mark.
+  markPathStep: (stageKey: string, status: 'pending' | 'done') =>
+    request<FinancialPath>(`/financial-path/steps/${encodeURIComponent(stageKey)}`, {
       method: 'PATCH',
-      body: JSON.stringify(note === undefined ? { status } : { status, note }),
+      body: JSON.stringify({ status }),
+    }),
+
+  // Tick a Protection item (its bare name, 'will'), or take the tick away.
+  markProtectionItem: (item: string, done: boolean) =>
+    request<FinancialPath>(`/financial-path/protection/${encodeURIComponent(item)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ done }),
     }),
 
   // Deployment-wide operator switches. Flipping one changes the app for every
@@ -1265,6 +1449,8 @@ export const api = {
       excludeTransactions?: boolean;
       invertBalance?: boolean;
       paidInFullMonthly?: boolean;
+      /** "I carry a balance on this card". Excludes paidInFullMonthly: true. */
+      carriesBalance?: boolean;
       propertyAccountId?: string | null;
     },
   ) => request<{ ok: boolean; account?: unknown }>(`/accounts/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
@@ -1459,6 +1645,8 @@ export interface TxnQueryBody {
     excluded?: boolean;
     recurring?: boolean;
     source?: 'bank' | 'manual';
+    /** Only rows with a pending plan writer suggestion. */
+    hasSuggestion?: boolean;
   };
   groupBy?: 'date' | 'category' | 'group' | 'merchant';
   sort?: { field: 'date' | 'amount'; dir: 'asc' | 'desc' };

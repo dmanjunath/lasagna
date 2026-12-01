@@ -3118,6 +3118,10 @@
   .plan-print-root button {
     display: none !important;
   }
+  /* The plan document's rows are buttons that carry content (a takeaway, a
+     phase, a step), so they print, in the display their classes give them. */
+  .plan-print-root button[data-print-keep="grid"] { display: grid !important; }
+  .plan-print-root button[data-print-keep="flex"] { display: flex !important; }
 
   /* Show the print-only cover + legal footer. */
   .plan-print-only { display: block !important; }

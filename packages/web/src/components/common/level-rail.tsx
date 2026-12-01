@@ -1,6 +1,6 @@
-// Shared financial-level visuals — the "honest progress" segmented rail and its
-// legend swatch, plus the state mapper. Used by the /financial-level hero and the
-// home page's level summary so the two never drift.
+// Shared journey visuals: the "honest progress" segmented rail and its legend
+// swatch. Used by the /financial-level hero and the home page's journey summary
+// so the two never drift. A stage's state comes from lib/journey.ts `stageState`.
 
 // State drives the whole palette. Four intentional, token-only states:
 //   done    → brand green (filled), settled, earned
@@ -8,24 +8,9 @@
 //   ongoing → brand green (soft), a standing condition, never finished
 //   future  → neutral faint, quiet, ahead of you
 //
-// There is no fifth state for a step somebody set aside. A step that does not
-// apply to them is not on the path at all, so it never reaches this.
+// Stage 8 is the only `ongoing` stage: it never completes, so once reached it
+// is a standing condition rather than a place you pass through.
 export type LevelState = 'done' | 'current' | 'ongoing' | 'future';
-
-export function levelStateOf(
-  step: { id: string; status: string; rateShaped?: boolean },
-  currentStepId: string,
-): LevelState {
-  // A step whose target is a monthly RATE is a standing condition. It can never
-  // take the "you are here" pointer, so it arrived here as `future` and was
-  // counted "ahead" while its own pill said Ongoing, and when the rate was met
-  // it wore a DONE tick on a condition that has to hold again next month. It is
-  // neither, in either direction, and it says so in one place now.
-  if (step.rateShaped) return 'ongoing';
-  if (step.status === 'complete') return 'done';
-  if (step.id === currentStepId) return 'current';
-  return 'future';
-}
 
 // ── SegmentedRail — one equal-height segment per level, colored only by STATE
 // (never index or height, since completion is non-linear): done = brand-green

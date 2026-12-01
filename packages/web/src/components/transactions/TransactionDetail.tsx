@@ -9,6 +9,7 @@ import { CategoryPicker } from '../common/CategoryPicker';
 import { MerchantNameInput } from './MerchantNameInput';
 import { useCategoryDisplay } from '../../lib/taxonomy';
 import { RulesPanel } from '../rules/RulesPanel';
+import { SuggestionPanel } from '../suggestions/SuggestionPanel';
 
 // ---------------------------------------------------------------------------
 // TransactionDetail — modal opened by clicking a transaction row. Merchant,
@@ -114,7 +115,7 @@ export function TransactionDetail({ open, tx, onClose, onSaved, onRuleChanged }:
         toast({
           tone: 'positive',
           title: `Moved to ${label}`,
-          description: `Always categorize \u201c${seed.merchantText}\u201d as ${label}?`,
+          description: `Always categorize “${seed.merchantText}” as ${label}?`,
           duration: 6000,
           action: { label: 'Create rule', onClick: () => setRuleSeed(seed) },
         });
@@ -134,6 +135,7 @@ export function TransactionDetail({ open, tx, onClose, onSaved, onRuleChanged }:
       <Modal
         open={open && tx !== null}
         onClose={onClose}
+        initialFocus="close"
         title="Transaction details"
         footer={
           <>
@@ -171,6 +173,7 @@ export function TransactionDetail({ open, tx, onClose, onSaved, onRuleChanged }:
               </div>
             </div>
 
+            <SuggestionPanel entityIds={[tx.id]} surface="transactions" onApproved={onClose} />
             {/* Editable fields */}
             <Field label="Merchant">
               <MerchantNameInput

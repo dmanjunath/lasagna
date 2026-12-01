@@ -447,48 +447,6 @@ export type PlanEdit = {
   createdAt: string;
 };
 
-// ── Financial Plans ─────────────────────────────────────────────────────────
-
-export type FinancialSnapshotBreakdownItem = {
-  kind: "asset" | "debt";
-  type: string;
-  value: number;
-};
-
-export type FinancialSnapshotSection = {
-  section: "snapshot";
-  totalAssets: number;
-  totalDebt: number;
-  netWorth: number;
-  monthlySpend: number;
-  age: number | null;
-  annualIncome: number | null;
-  breakdown: FinancialSnapshotBreakdownItem[];
-  /** Properties the reader hypothetically sold (name + net equity reinvested). */
-  soldProperties?: { id: string; name: string; netEquity: number }[];
-  generatedAt: string;
-};
-
-export type PortfolioCategoryLine = {
-  name: string;
-  value: number;
-  weight: number;
-};
-
-export type PortfolioClassGroup = {
-  name: string;
-  value: number;
-  weight: number;
-  categories: PortfolioCategoryLine[];
-};
-
-export type PortfolioSection = {
-  section: "portfolio";
-  totalValue: number;
-  classes: PortfolioClassGroup[];
-  generatedAt: string;
-};
-
 // ── Retirement Readiness section ─────────────────────────────────────────────
 
 export type ReadinessVerdict = "on_track" | "needs_attention" | "at_risk";
@@ -536,90 +494,6 @@ export type RetirementReadinessSection = {
   recommendedStrategy: WithdrawalMethod;
   drawdownOrder: RetirementDrawdownOrderUnit[];
   generatedAt: string;
-};
-
-// ── Goals section ────────────────────────────────────────────────────────────
-
-export type NamedGoal = {
-  label: string;
-  targetAmount?: number;
-  targetYear?: number;
-  note?: string;
-};
-
-export type GoalsSection = {
-  section: "goals";
-  retirementAge?: number;
-  planEndAge?: number;
-  /** Desired ANNUAL retirement income, pre-tax dollars. */
-  retirementIncome?: number;
-  namedGoals?: NamedGoal[];
-  generatedAt: string;
-};
-
-// ── What-if section ───────────────────────────────────────────────────────────
-
-export type WhatIfScenario = {
-  label: string;
-  overrides: {
-    retirementAge?: number;
-    monthlySpend?: number;
-    planThroughAge?: number;
-  };
-  successRate: number;
-  medianLastsToAge: number | null;
-  /** scenario.successRate − baseSuccessRate, in percentage points. */
-  deltaVsBase: number;
-};
-
-export type WhatIfSection = {
-  section: "what_ifs";
-  baseSuccessRate: number;
-  scenarios: WhatIfScenario[];
-  generatedAt: string;
-};
-
-// ── Suggestions section ───────────────────────────────────────────────────────
-
-export type Suggestion = {
-  title: string;
-  rationale: string;
-  /** Optional expected impact of taking the step. */
-  impact?: string;
-  /** Optional grouping label, e.g. "Portfolio", "Tax", "Healthcare". */
-  category?: string;
-};
-
-export type SuggestionsSection = {
-  section: "suggestions";
-  items: Suggestion[];
-  generatedAt?: string;
-};
-
-// ── Narrative section ─────────────────────────────────────────────────────────
-
-// The FIXED theme keys the detail page maps onto its existing sections. Kept in
-// sync with NARRATIVE_THEME_KEYS in packages/api/src/services/narrative-section.ts.
-export type NarrativeThemeKey =
-  | "situation"
-  | "retirement_readiness"
-  | "income_sources"
-  | "risks_opportunities"
-  | "recommendations"
-  | "whatifs";
-
-export type NarrativeTheme = {
-  key: NarrativeThemeKey;
-  heading: string;
-  /** 1-3 paragraphs of prose interpreting the figures. */
-  body: string;
-};
-
-export type NarrativeSection = {
-  section: "narrative";
-  executiveSummary: string;
-  themes: NarrativeTheme[];
-  generatedAt?: string;
 };
 
 // ── Schedule section (deterministic year-by-year drawdown) ───────────────────
@@ -696,73 +570,6 @@ export type ScheduleSection = {
   generatedAt: string;
 };
 
-// ── Strategy section (LLM, grounded on the schedule) ──────────────────────────
-// Mirrors StrategySection in packages/api/src/services/strategy-section.ts.
-
-export type StrategyItem = { title: string; detail: string };
-export type StrategyMove = { title: string; detail: string; quantifiedImpact?: string };
-
-export type StrategySection = {
-  section: "strategy";
-  situationHeadline: string;
-  watchouts: StrategyItem[];
-  strategies: StrategyMove[];
-  explore: StrategyItem[];
-  generatedAt: string;
-};
-
-// Freeform experiment: the model authors the whole report as one HTML document.
-export type FreeformReport = {
-  /** Absent on pre-async documents → treat as "ready". */
-  status?: "generating" | "revising" | "ready" | "failed";
-  startedAt?: string;
-  error?: string;
-  html: string;
-  generatedAt: string;
-  model?: string;
-  history?: { feedback: string; at: string }[];
-};
-
-export type FinancialPlanDocument = {
-  // `portfolio`, `retirement`, `goals`, and `suggestions` are optional — plans
-  // created before those sections shipped won't carry the key, and suggestions
-  // is also absent when the LLM call failed at create time. `schedule` and
-  // `strategy` are the current report engine; legacy plans carry narrative /
-  // suggestions instead.
-  // Absent on freeform plans, which carry `freeform` instead.
-  sections?: {
-    snapshot: FinancialSnapshotSection;
-    portfolio?: PortfolioSection;
-    retirement?: RetirementReadinessSection;
-    whatIfs?: WhatIfSection;
-    goals?: GoalsSection;
-    suggestions?: SuggestionsSection;
-    narrative?: NarrativeSection;
-    schedule?: ScheduleSection;
-    strategy?: StrategySection;
-  };
-  freeform?: FreeformReport;
-};
-
-// List rows omit the (potentially large) document blob, but carry two scalars
-// derived from it server-side.
-//
-// Both are OPTIONAL so either deploy order is safe: an old bundle ignores them,
-// and a new bundle talking to an old API sees `undefined`. `undefined` means
-// UNKNOWN and must render nothing. Never coerce it (`?? 0`, `new Date(undefined)`)
-// or every plan looks infinitely stale.
-export type FinancialPlanSummary = {
-  id: string;
-  title: string;
-  status: PlanStatus;
-  createdAt: string;
-  updatedAt: string;
-  /** When the document was last WRITTEN. Null on a plan with no document. */
-  generatedAt?: string | null;
-  /** The freeform run's state. Null on legacy structured plans. */
-  reportStatus?: "generating" | "revising" | "ready" | "failed" | null;
-};
-
 // Scalar plan-change assumptions applied to the plan (mirrors PlanAssumptions in
 // packages/api/src/services/plan-assumptions.ts). Only present fields are active.
 export type PlanAssumptions = {
@@ -774,11 +581,6 @@ export type PlanAssumptions = {
   monthlySpend?: number;
   /** Real-estate account ids the reader hypothetically sold (net equity reinvested). */
   soldPropertyAccountIds?: string[];
-};
-
-export type FinancialPlan = FinancialPlanSummary & {
-  document: FinancialPlanDocument | null;
-  assumptions: PlanAssumptions | null;
 };
 
 // ── Chat Types ────────────────────────────────────────────────────────────

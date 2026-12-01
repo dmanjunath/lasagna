@@ -9,6 +9,7 @@ import { HeaderTextAction } from '../components/layout/app-header';
 import { canGoBackInApp } from '../lib/in-app-history';
 import { useIsMobile } from '../lib/hooks/use-mobile';
 import { useMobileHeader } from '../lib/mobile-header';
+import { goalPrefill, startsPlain } from '../lib/goal-prefill';
 import { iconFor, toggleId, AccountPicker, goalAccent, GOAL_PRESETS, fetchFundableAccounts, preferredAccountType, type Account } from './goal-shared';
 import {
   isTypedGoalCategory, emptyDraft, resolveDraft, useGoalFormContext,
@@ -41,14 +42,16 @@ export function NewGoal() {
   // Read it once, before first render, so the page never paints "General
   // Savings" and then jumps to the real kind a frame later.
   const [initialPreset] = useState(() => presetFor(new URLSearchParams(window.location.search).get('kind')));
+  // A scenario's "Add goal" row also sends the goal's name, monthly amount, target and date.
+  const [prefill] = useState(() => goalPrefill(window.location.search));
 
   // Create form state — seeded from the preselected kind exactly as
   // selectPreset would set it (name follows an untouched/default name).
-  const [newName, setNewName] = useState(initialPreset?.name ?? '');
-  const [newTarget, setNewTarget] = useState('');
-  const [newMonthly, setNewMonthly] = useState('');
+  const [newName, setNewName] = useState(prefill.name ?? initialPreset?.name ?? '');
+  const [newTarget, setNewTarget] = useState(prefill.target ?? '');
+  const [newMonthly, setNewMonthly] = useState(prefill.monthly ?? '');
   const [newIcon, setNewIcon] = useState<string>(initialPreset?.icon ?? 'target');
-  const [newDeadline, setNewDeadline] = useState('');
+  const [newDeadline, setNewDeadline] = useState(prefill.deadline ?? '');
   const [newCategory, setNewCategory] = useState(initialPreset?.category ?? 'savings');
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [newAccountIds, setNewAccountIds] = useState<string[]>([]);
@@ -58,7 +61,7 @@ export function NewGoal() {
   const [detailDrafts, setDetailDrafts] = useState<Partial<Record<TypedGoalCategory, DetailDraft>>>({});
   // Kinds the user chose to give a plain target to instead (emergency fund with
   // no spending history to price months against).
-  const [plainTargetKinds, setPlainTargetKinds] = useState<string[]>([]);
+  const [plainTargetKinds, setPlainTargetKinds] = useState<string[]>(() => (startsPlain(prefill) ? [prefill.kind!] : []));
   const createNameRef = useRef<HTMLInputElement>(null);
 
   // Birth date + the monthly-spend baseline. This page IS the create form, so

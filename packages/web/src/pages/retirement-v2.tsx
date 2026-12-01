@@ -3,18 +3,15 @@ import { niceTicks } from '../components/ds/TrendChart';
 import { useLocation } from 'wouter';
 import { api, type SimResult, type RetirementSimOverrides, type RetirementSimInputs, type RetirementInputCheck, type BacktestSummary } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { FinancialPlansList } from './financial-plans/index';
 import { OptionMenu } from '../components/common/OptionMenu';
-import { PlanFreshnessBanner } from '../components/common/plan-freshness-banner';
-import { planFreshness } from '../lib/plan-freshness';
-import type { FinancialPlanSummary } from '../lib/types';
+import { DEFAULT_RETIREMENT_HREF } from '../lib/scenarios';
 import { useChatStore } from '../lib/chat-store';
 import { cn, formatMoney, latestAdultBirthDate } from '../lib/utils';
 import { HIDDEN_AMOUNT, isAmountsHidden, maskCurrencyInText } from '../lib/hide-amounts';
 import { ChevronDown, ChevronUp, Sparkles, Building2, GripVertical, Pencil, X } from 'lucide-react';
 import { InfoPopover } from '../components/common/InfoPopover';
 import { LegalDisclaimer } from '../components/common/legal-disclaimer';
-import { Alert, Badge, Button, Input, Legend, MASK_TEXT_STYLE, MaskedText, PageMeta, PageMetaItem, SegmentedControl, Skeleton, useRevealOnFocus, useToast } from '../components/uikit';
+import { Alert, Badge, Button, Input, Legend, MASK_TEXT_STYLE, MaskedText, PageMeta, PageMetaItem, SegmentedControl, Skeleton, TextLink, useRevealOnFocus, useToast } from '../components/uikit';
 import { vizVar } from '../components/uikit/viz';
 import { PageTitle } from '../components/ds/PageTitle';
 import {
@@ -1359,19 +1356,10 @@ export function RetirementV2() {
   const { openChat } = useChatStore();
   const [loading, setLoading] = useState(true);
   const [hasAccounts, setHasAccounts] = useState(false);
-  // Page tabs: the retirement overview vs the Retirement Plans list.
-  // `?tab=plans` opens the list: the old /financial-plans URL redirects here.
-  const [pageTab, setPageTab] = useState<'overview' | 'reports'>(() =>
-    new URLSearchParams(window.location.search).get('tab') === 'plans' ? 'reports' : 'overview',
-  );
-  // The overview recommends generating a plan. Its button switches to the plans
-  // tab AND opens the create modal there, so the recommendation is one click
-  // from the thing it recommends.
-  const [autoCreatePlan, setAutoCreatePlan] = useState(false);
   // Plan list, only for the freshness banner. Null until it lands, and nothing
   // on the page waits on it, so a slow or failed fetch can never hold up the
   // verdict band or the Monte Carlo.
-  const [planList, setPlanList] = useState<FinancialPlanSummary[] | null>(null);
+  const [hasDefault, setHasDefault] = useState(false);
 
   // Prefilled data (with spec fallbacks)
   const [currentAge, setCurrentAge] = useState(40);
@@ -1678,12 +1666,12 @@ export function RetirementV2() {
   useEffect(() => {
     let cancelled = false;
     api
-      .listFinancialPlans()
-      .then(({ plans }) => {
-        if (!cancelled) setPlanList(plans);
+      .getSystemPlan()
+      .then(({ status }) => {
+        if (!cancelled) setHasDefault(status === 'ready');
       })
       .catch(() => {
-        // No plan list, no banner. Nothing else on this page depends on it.
+        // No Default, no link. Nothing else on this page depends on it.
       });
     return () => {
       cancelled = true;
@@ -2138,10 +2126,6 @@ export function RetirementV2() {
     );
   }
 
-  // Null until the plan list lands, which is what keeps the banner out of the
-  // way of everything above it.
-  const planFresh = planList ? planFreshness(planList) : null;
-
   return (
     <div className="mx-auto max-w-[1180px] px-3 sm:px-11 pt-4 md:pt-9 pb-6 sm:pb-28 text-content">
       <style>{`
@@ -2334,36 +2318,12 @@ export function RetirementV2() {
       `}</style>
 
       {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <div className="min-w-0">
-          <PageTitle className="text-[26px] leading-[1.04]">Retirement</PageTitle>
-          <PageMeta className="mt-0 md:mt-1.5">
-            <PageMetaItem className="ui-tnum">{formatMoney(portfolioValue, true)} in savings and investments</PageMetaItem>
-          </PageMeta>
-        </div>
-        <SegmentedControl
-          value={pageTab}
-          onChange={setPageTab}
-          stretch={false}
-          aria-label="Retirement page view"
-          options={[
-            { value: 'overview', label: 'Overview' },
-            { value: 'reports', label: 'Retirement plans' },
-          ]}
-        />
+      <header>
+        <PageTitle className="text-[26px] leading-[1.04]">Retirement</PageTitle>
+        <PageMeta className="mt-0 md:mt-1.5">
+          <PageMetaItem className="ui-tnum">{formatMoney(portfolioValue, true)} in savings and investments</PageMetaItem>
+        </PageMeta>
       </header>
-
-      {/* ── Retirement Plans tab — the plan list ─────────────────────────── */}
-      {pageTab === 'reports' && (
-        <div className="mt-7">
-          <FinancialPlansList
-            autoCreate={autoCreatePlan}
-            onAutoCreateHandled={() => setAutoCreatePlan(false)}
-          />
-        </div>
-      )}
-
-      {pageTab === 'overview' && (<>
 
       {!hasAccounts && (
         /* Same skeleton AND the same container-query break as the Alert
@@ -3247,36 +3207,17 @@ export function RetirementV2() {
       </Section>
       </>)}
 
-      {planFresh && (
-        /* At the end of the overview: opening or writing the plan is the next
-           step after reading the analysis. No planName here: this page already
-           carries a "Financial insights" section, so naming the plan read as a
-           stale feature rather than a stale document. */
+      {hasDefault && (
+        /* At the end of the overview: the Default's own projection is the next
+           thing to read after this analysis. */
         <div className="mt-8">
-          <PlanFreshnessBanner
-            freshness={planFresh}
-            refresh={{
-              label: 'Open plan',
-              onClick: () => {
-                if (planFresh.newest) navigate(`/financial-plans/${planFresh.newest.id}`);
-              },
-            }}
-            generate={{
-              label: 'Generate a plan',
-              onClick: () => {
-                setAutoCreatePlan(true);
-                setPageTab('reports');
-              },
-            }}
-          />
+          <TextLink href={DEFAULT_RETIREMENT_HREF}>See your Default scenario</TextLink>
         </div>
       )}
 
       <div className="mt-8">
         <LegalDisclaimer variant="projections" />
       </div>
-
-    </>)}
     </div>
   );
 }

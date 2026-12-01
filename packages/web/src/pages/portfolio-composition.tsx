@@ -11,6 +11,11 @@ import { PageActions } from '../components/common/page-actions';
 import { Badge, Button, Surface, SegmentedControl, EmptyState, MaskedText, PageMeta, PageMetaItem, Skeleton } from '../components/uikit';
 import { faviconUrl, tickerToIssuer } from '../components/ds/institutions';
 import { PageTitle } from '../components/ds/PageTitle';
+import { HoldingSuggestion } from '../components/suggestions/HoldingSuggestion';
+import { HoldingClassMenu } from '../components/portfolio/HoldingClassMenu';
+import { useSuggestionDecisions } from '../hooks/useSuggestions';
+import { SuggestionModeToggle } from '../components/suggestions/SuggestionModeToggle';
+import { AllocationBar, fmtPct, type AllocationSlice } from '../components/common/allocation-bar';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -34,6 +39,8 @@ interface Category {
 }
 
 interface Holding {
+  id?: string;
+  assetClassSet?: string;
   ticker: string;
   name: string;
   shares: number;
@@ -99,13 +106,6 @@ function labelFor(g: GroupBy): string {
     : 'Account';
 }
 
-// Percent formatter for the breakdown — never renders "0.0%" noise; anything
-// below a tenth of a percent reads "<0.1%" so tiny slivers stay honest.
-function fmtPct(p: number): string {
-  if (p <= 0) return '0%';
-  if (p < 0.1) return '<0.1%';
-  return `${p.toFixed(1)}%`;
-}
 
 // ---------------------------------------------------------------------------
 // Allocation slice — one bucket in whatever grouping is active
@@ -117,6 +117,10 @@ interface DonutSlice { name: string; value: number; pct: number; color: string; 
 // out into a rainbow of unmappable slivers. Neutral slate so it never competes
 // with the real, distinct top segments.
 const OTHER_SLICE = '__other__';
+/** A position the app could not place (no ticker match, no lookup, no security type): never shown as a class of its own. */
+const UNCLASSIFIED = 'Unclassified';
+const UNCLASSIFIED_COLOR = 'rgb(var(--ui-content-faint))';
+const isUnclassified = (category: string | undefined) => !category || /^unknown$/i.test(category.trim());
 const OTHER_COLOR = 'var(--ui-viz-7)';
 
 // Fold every slice under `minPct` of the total into one neutral "Other" segment
@@ -146,100 +150,25 @@ function collapseSmallSlices(slices: DonutSlice[], minPct = 1.5): DonutSlice[] {
   return big;
 }
 
-// ---------------------------------------------------------------------------
-// Full-width allocation bar — the single at-a-glance chart. Segments grow to
-// their value, and hovering one dims the rest and echoes into the breakdown
-// below. Click drills (when not already drilled).
-//
-// Segments carry NO text of their own. Naming a slice inside its own fill means
-// picking an ink that reads on every colour in the palette, and there is none.
-// Measured against the light palette: white is 2.49:1 on teal and 4.47:1 on
-// periwinkle, both under 4.5:1, while black is 4.39:1 on slate. Which of the
-// two wins also FLIPS between light and dark, and the gloss gradient over each
-// segment moves the background under the text again. The breakdown directly
-// below is the legend, and it already spells out swatch, name, value and share
-// for every segment, at full contrast, on every screen, including the slivers
-// too narrow to have ever held a label.
-// ---------------------------------------------------------------------------
-
-function AllocationBar({
-  slices,
-  hovered,
-  onHover,
-  onSliceClick,
-}: {
-  slices: DonutSlice[];
-  hovered: string | null;
-  onHover: (name: string | null) => void;
-  onSliceClick?: (name: string) => void;
-}) {
+// The bar itself is components/common/allocation-bar.tsx. A slice here maps to
+// one of its segments: the rolled up "Other" names its small items and never drills.
+function barSlices(slices: DonutSlice[]): AllocationSlice[] {
   const segs = slices.filter((s) => s.value > 0 && s.pct > 0);
-  const sum = segs.reduce((s, x) => s + x.value, 0) || 1;
-  if (segs.length === 0) return null;
-
-  return (
-    <div
-      className="flex h-[56px] gap-[3px] overflow-hidden rounded-[14px]"
-      style={{ boxShadow: 'var(--ui-shadow-sm), inset 0 1.5px 0 rgba(255,255,255,0.28)' }}
-      role="img"
-      aria-label="Allocation breakdown bar"
-    >
-      {segs.map((s, i) => {
-        const pct = (s.value / sum) * 100;
-        const active = hovered === null || hovered === s.name;
-        const isOther = s.name === OTHER_SLICE;
-        const display = s.label ?? s.name;
-        const drillable = !!onSliceClick && !isOther;
-        const tip = isOther && s.children?.length
-          ? `Other, ${fmtPct(pct)}, ${formatMoney(s.value, true)} (${s.children.map((c) => c.name).join(', ')})`
-          : `${display}, ${fmtPct(pct)}, ${formatMoney(s.value, true)}`;
-        return (
-          <button
-            key={`${s.name}-${i}`}
-            type="button"
-            onClick={() => { if (drillable) onSliceClick?.(s.name); }}
-            onMouseEnter={() => onHover(s.name)}
-            onMouseLeave={() => onHover(null)}
-            // Focus previews the segment exactly as a pointer hover does. The
-            // ring says "you are here"; the breakdown row it lights says WHICH
-            // one, and that is the only thing that can: the segments carry no
-            // text, and past seven slices the palette repeats, so a drilled bar
-            // has two indigo segments and two teal ones.
-            onFocus={() => onHover(s.name)}
-            onBlur={() => onHover(null)}
-            // Focus ring, drawn INWARD and in two tones. Inward because the
-            // track above is `overflow-hidden` (load-bearing: slivers pinned to
-            // minWidth can overrun it), which clips a descendant's outward ring
-            // to almost nothing. Two tones because the thing behind the ring is
-            // a different saturated colour on every segment, and no single ink
-            // clears 3:1 on all of them: the brand ring alone vanished on teal
-            // in dark, and the panel colour alone is near-invisible on lime in
-            // light. Paired, whichever one the fill swallows, the other shows.
-            // Without any of this a focused segment fell back to the browser's
-            // own blue (orange on iOS) — three untokened colours, and the only
-            // marker a segment has now that it carries no text.
-            className="h-full transition-opacity duration-150 focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_rgb(var(--ui-panel)),inset_0_0_0_4px_var(--ui-brand-ring)]"
-            style={{
-              flexGrow: s.value,
-              minWidth: 5,
-              background: s.color,
-              backgroundImage:
-                'linear-gradient(170deg, rgba(255,255,255,0.30), rgba(255,255,255,0) 52%, rgba(0,0,0,0.10))',
-              borderRadius:
-                i === 0 ? '11px 4px 4px 11px' : i === segs.length - 1 ? '4px 11px 11px 4px' : '4px',
-              opacity: active ? 1 : 0.38,
-              cursor: drillable ? 'pointer' : 'default',
-            }}
-            // The segment's accessible name, not a `title`: a title hangs an
-            // unstyled native tooltip off every segment about a second after
-            // the pointer lands, saying what the breakdown row it already
-            // highlights says, in the browser's chrome instead of ours.
-            aria-label={tip}
-          />
-        );
-      })}
-    </div>
-  );
+  const sum = segs.reduce((t, x) => t + x.value, 0) || 1;
+  return segs.map((s) => {
+    const isOther = s.name === OTHER_SLICE;
+    const pct = (s.value / sum) * 100;
+    return {
+      key: s.name,
+      label: s.label ?? s.name,
+      value: s.value,
+      color: s.color,
+      inert: isOther,
+      ...(isOther && s.children?.length
+        ? { tip: `Other, ${fmtPct(pct)}, ${formatMoney(s.value, true)} (${s.children.map((c) => c.name).join(', ')})` }
+        : {}),
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -358,7 +287,7 @@ function TickerIcon({ ticker }: { ticker: string }) {
 // per-account values reconcile to the symbol total shown in the row.
 // ---------------------------------------------------------------------------
 
-function HoldingLedgerRow({ h }: { h: HoldingRow }) {
+function HoldingLedgerRow({ h, onChanged }: { h: HoldingRow; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<
     Array<{ account: string; shares: number; value: number; percentage: number }> | null
@@ -379,7 +308,7 @@ function HoldingLedgerRow({ h }: { h: HoldingRow }) {
   };
 
   const isOther = /^other$/i.test(h.assetClass.trim());
-  const classLabel = isOther && h.category ? h.category : h.assetClass;
+  const classLabel = isOther && isUnclassified(h.category) ? UNCLASSIFIED : isOther && h.category ? h.category : h.assetClass;
   const account = cleanAccountLabel(h.accountLabel);
   const meta = `${classLabel}${account ? `, ${account}` : ''}`;
 
@@ -416,9 +345,11 @@ function HoldingLedgerRow({ h }: { h: HoldingRow }) {
           aria-hidden
         />
       </button>
+      <HoldingSuggestion ids={h.holdings.flatMap((x) => (x.id ? [x.id] : []))} />
 
       {open && (
         <div className="border-t border-line bg-canvas-sunken/40 px-4 py-2.5 sm:px-5">
+          <HoldingClassMenu ids={h.holdings.flatMap((x) => (x.id ? [x.id] : []))} sets={h.holdings.map((x) => x.assetClassSet)} onSaved={onChanged} />
           <div className="mb-1.5 text-[13px] font-semibold text-content-muted">
             Held in {h.holdings.length} account{h.holdings.length === 1 ? '' : 's'}
           </div>
@@ -617,6 +548,11 @@ export default function PortfolioComposition() {
   // Account filter: set of account names to SHOW (null = show all)
   const [activeAccounts, setActiveAccounts] = useState<Set<string> | null>(null);
 
+  // Read again after a class is set by hand or a suggestion is answered.
+  const [reloadKey, setReloadKey] = useState(0);
+  const reloadPortfolio = () => setReloadKey((k) => k + 1);
+  useSuggestionDecisions(reloadPortfolio);
+
   // ---------------------------------------------------------------------------
   // Data fetching (preserved from original)
   // ---------------------------------------------------------------------------
@@ -679,7 +615,7 @@ export default function PortfolioComposition() {
       }
     };
     fetchData();
-  }, []);
+  }, [reloadKey]);
 
   // Page context (preserved from original)
   useEffect(() => {
@@ -809,17 +745,26 @@ export default function PortfolioComposition() {
       // so the donut + legend never show the word "Other".
       return filteredAssetClasses.flatMap<DonutSlice>((ac, i) => {
         if (/^other$/i.test(ac.name.trim())) {
+          // Positions the app could not place at all are one neutral
+          // "Unclassified" slice, never a class of their own: a ticker in the
+          // legend reads as an asset class.
+          const unknown = (ac.categories ?? []).filter((sc) => isUnclassified(sc.name)).flatMap((sc) => sc.holdings).filter((h) => h.value > 0);
           const holdings = (ac.categories ?? [])
+            .filter((sc) => !isUnclassified(sc.name))
             .flatMap((sc) => sc.holdings)
             .filter((h) => h.value > 0)
             .sort((a, b) => b.value - a.value);
-          if (holdings.length > 0) {
-            return holdings.map((h, j) => ({
-              name: holdingLabel(h),
-              value: h.value,
-              pct: filteredTotal > 0 ? (h.value / filteredTotal) * 100 : 0,
-              color: FALLBACK_COLORS[(i + j) % FALLBACK_COLORS.length],
-            }));
+          const unknownValue = unknown.reduce((t, h) => t + h.value, 0);
+          if (holdings.length > 0 || unknownValue > 0) {
+            return [
+              ...holdings.map((h, j) => ({
+                name: holdingLabel(h),
+                value: h.value,
+                pct: filteredTotal > 0 ? (h.value / filteredTotal) * 100 : 0,
+                color: FALLBACK_COLORS[(i + j) % FALLBACK_COLORS.length],
+              })),
+              ...(unknownValue > 0 ? [{ name: UNCLASSIFIED, value: unknownValue, pct: filteredTotal > 0 ? (unknownValue / filteredTotal) * 100 : 0, color: UNCLASSIFIED_COLOR }] : []),
+            ];
           }
         }
         return [{
@@ -1043,7 +988,7 @@ export default function PortfolioComposition() {
                 <MaskedText text={formatMoney(accountTotal, true)} />
               </div>
               <div className="mt-5">
-                <AllocationBar slices={acctSlices} hovered={hoveredSlice} onHover={setHoveredSlice} />
+                <AllocationBar slices={barSlices(acctSlices)} hovered={hoveredSlice} onHover={setHoveredSlice} />
               </div>
               <div className="mt-5">
                 <AllocationBreakdown
@@ -1215,7 +1160,7 @@ export default function PortfolioComposition() {
               >
                 <div className="mt-5">
                   <AllocationBar
-                    slices={displaySlices}
+                    slices={barSlices(displaySlices)}
                     hovered={hoveredSlice}
                     onHover={setHoveredSlice}
                     onSliceClick={handleSliceClick}
@@ -1244,7 +1189,11 @@ export default function PortfolioComposition() {
       {/* ── Holdings — the position ledger, two columns on desktop ── */}
       <section className="mt-10">
         <div className="flex items-end justify-between gap-4 pb-1">
-          <h2 className="font-editorial text-[19px] sm:text-[20px] font-bold tracking-[-0.02em] text-content">Holdings</h2>
+          <div className="flex items-center gap-3">
+            <h2 className="font-editorial text-[19px] sm:text-[20px] font-bold tracking-[-0.02em] text-content">Holdings</h2>
+            {/* A phone's title is in the top bar: the toggle rides with the holdings it acts on. */}
+            <SuggestionModeToggle surface="portfolio" variant="chip" className="md:hidden" />
+          </div>
           <span className="text-[12px] font-semibold text-content-muted">
             {holdingsByTicker.length} position{holdingsByTicker.length === 1 ? '' : 's'}
           </span>
@@ -1256,7 +1205,7 @@ export default function PortfolioComposition() {
         ) : (
           <div className="mt-3 grid grid-cols-1 items-start gap-3 lg:grid-cols-2">
             {holdingsByTicker.map((h) => (
-              <HoldingLedgerRow key={h.ticker} h={h} />
+              <HoldingLedgerRow key={h.ticker} h={h} onChanged={reloadPortfolio} />
             ))}
           </div>
         )}
@@ -1272,7 +1221,10 @@ export default function PortfolioComposition() {
 function PageHead({ tags }: { tags?: React.ReactNode }) {
   return (
     <header className="animate-fade-in">
-      <PageTitle>Portfolio</PageTitle>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <PageTitle>Portfolio</PageTitle>
+        <SuggestionModeToggle surface="portfolio" className="hidden md:inline-flex" />
+      </div>
       {tags && <PageMeta className="mt-0 md:mt-1.5">{tags}</PageMeta>}
     </header>
   );

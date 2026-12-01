@@ -29,9 +29,12 @@ export function Alert({
   title,
   children,
   action,
+  icon,
   className,
 }: {
   tone?: AlertTone;
+  /** Replaces the tone's icon, e.g. a spinner for work in progress. */
+  icon?: ReactNode;
   title?: ReactNode;
   children?: ReactNode;
   action?: ReactNode;
@@ -44,7 +47,7 @@ export function Alert({
       className={cn('alert-cq flex items-start gap-3 rounded-ui-md border px-4 py-3', t.wrap, className)}
     >
       <span className="mt-0.5 shrink-0" aria-hidden>
-        {t.icon}
+        {icon ?? t.icon}
       </span>
       {/* Message and action share one column beside the icon. In a narrow alert
           the action stacks under the message and inherits its left edge, and

@@ -30,6 +30,7 @@ const VAR_BY_INDEX = [
   '--ui-viz-5',
   '--ui-viz-6',
   '--ui-viz-7',
+  '--ui-viz-8',
 ] as const;
 
 /** Resolve the computed hex for a viz slot (1-based) from the live theme. */

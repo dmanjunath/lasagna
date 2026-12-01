@@ -22,12 +22,12 @@ const EXACT: Record<string, string> = {
   '/debt': 'Debt',
   '/portfolio': 'Portfolio',
   '/tax': 'Tax',
-  '/plans': 'Plans',
+  '/scenarios': 'Financial scenarios',
   '/plans/new': 'New plan',
   '/goals/new': 'New goal',
-  '/financial-plans': 'Retirement plans',
   '/financial-level': 'Financial journey',
   '/insights': 'Actions',
+  '/suggestions': 'Suggestions',
   '/retirement': 'Retirement',
   '/probability': 'Probability of success',
   '/profile': 'Profile',
@@ -45,7 +45,7 @@ export function titleForPath(path: string): string | null {
   if (path.startsWith('/admin/')) return 'Operator';
   if (path.startsWith('/plans/savings/')) return 'Goal';
   if (path.startsWith('/plans/')) return 'Plan';
-  if (path.startsWith('/financial-plans/')) return 'Retirement plan';
+  if (path.startsWith('/scenarios/')) return 'Financial scenario';
   if (path.startsWith('/accounts/')) return 'Account';
 
   return null;

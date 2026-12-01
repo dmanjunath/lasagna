@@ -27,6 +27,9 @@ import { isNativeApp } from '../lib/native';
 import { useIsMobile } from '../lib/hooks/use-mobile';
 import { RowMenu } from '../components/common/row-menu';
 import { useMobileHeader } from '../lib/mobile-header';
+import { SuggestionStrip } from '../components/suggestions/SuggestionStrip';
+import { SuggestionTag } from '../components/suggestions/SuggestionTag';
+import { SuggestionModeToggle } from '../components/suggestions/SuggestionModeToggle';
 
 interface Item {
   id: string;
@@ -272,7 +275,10 @@ export function SimpleMoney() {
       {/* ── Page header ── */}
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <PageTitle>Accounts</PageTitle>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <PageTitle>Accounts</PageTitle>
+            <SuggestionModeToggle surface="accounts" className="hidden md:inline-flex" />
+          </div>
           {/* Desktop only. On a phone the title is in the top bar, which left
               this line as the first thing on the page; there the same facts
               sit with the account list they describe (see the toggle row). */}
@@ -430,6 +436,8 @@ export function SimpleMoney() {
           <span className="min-w-0 text-[13px] font-medium text-content-muted ui-tnum md:hidden">
             {accountCountText}
             {lastSynced && `${accountCountText ? ', synced' : 'Synced'} ${relativeTime(lastSynced)}`}
+            {/* A phone's pill rides with the count, as the desktop one sits under the title. */}
+            <SuggestionModeToggle surface="accounts" variant="chip" className="mt-1.5 flex w-fit" />
           </span>
           <SegmentedControl
             // Its own width on a phone too, so the count beside it has room,
@@ -950,7 +958,7 @@ function AcctRow({
       onClick={onSettings}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSettings(); } }}
       className={cn(
-        'ui-focus group flex cursor-pointer items-center gap-3.5 border-t border-line px-4 py-3 transition-colors first:border-t-0 last:rounded-b-ui-xl hover:bg-brand-softer sm:px-5',
+        'ui-focus group flex cursor-pointer flex-wrap items-center gap-3.5 border-t border-line px-4 py-3 transition-colors first:border-t-0 last:rounded-b-ui-xl hover:bg-brand-softer sm:px-5',
         frozen && 'opacity-70',
       )}
     >
@@ -961,6 +969,7 @@ function AcctRow({
           {badges.map((b) => (
             <Badge key={b} size="sm" className="hidden shrink-0 sm:inline-flex">{b}</Badge>
           ))}
+          <SuggestionTag entityIds={[accountId]} surface="accounts" className="hidden sm:inline-flex" />
           {estimating && (
             <Badge tone="info" size="sm" className="shrink-0">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-info" aria-hidden />
@@ -972,6 +981,8 @@ function AcctRow({
           <span className="truncate">{metaSegs.join(', ')}</span>
           {mask && <span className="shrink-0 ui-tnum">••{mask}</span>}
         </div>
+        {/* A phone has no room beside the badges: the tag gets its own line. */}
+        <SuggestionTag entityIds={[accountId]} surface="accounts" className="mt-1 w-fit sm:hidden" />
       </div>
 
       <div className="flex shrink-0 items-center gap-3 sm:gap-4">
@@ -1009,6 +1020,8 @@ function AcctRow({
         </div>
         <ChevronRight size={16} className="shrink-0 text-content-faint transition-transform group-hover:translate-x-0.5" aria-hidden />
       </div>
+      {/* Suggestion mode: the answer across the whole row, under it, never squeezed beside the badges. */}
+      <SuggestionStrip entityIds={[accountId]} surface="accounts" className="basis-full" />
     </div>
   );
 }

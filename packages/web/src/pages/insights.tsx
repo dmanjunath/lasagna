@@ -1,17 +1,18 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { RefreshCw, CheckCircle2, Check, Sparkles } from 'lucide-react';
 import { api } from '../lib/api';
 import { useInsights } from '../hooks/useInsights';
 import { useActionLifecycle } from '../hooks/useActionLifecycle';
 import { actionArea, areaKey, groupByArea } from '../lib/action-destination';
 import { formatRelativeTime } from '../lib/utils';
-import { toActionRow } from '../lib/action-rows';
+import { actionItemProps, toActionRow } from '../lib/action-rows';
 import { Button, PageMeta, PageMetaItem, PageMetaSkeleton, Skeleton, SegmentedControl, EmptyState } from '../components/uikit';
 import { PageTitle } from '../components/ds/PageTitle';
 import { HeaderAction } from '../components/layout/app-header';
 import { useMobileHeader } from '../lib/mobile-header';
 import { ActionItem } from '../components/common/action-item';
 import { UndoToast } from '../components/common/undo-toast';
+import { SuggestionReviewRow } from '../components/suggestions/SuggestionList';
 
 // ---------------------------------------------------------------------------
 // Urgency → display group mapping (faithful to the API's urgency field)
@@ -61,6 +62,15 @@ const URGENCY_ORDER: Array<{ key: UrgencyGroup; title: string }> = [
  */
 type FilterValue = string;
 const ALL_FILTER = 'all';
+
+/**
+ * The action a link names in the hash (`/insights#<rowId>`, from the plan
+ * document's What to do now), or null when the hash names none of these rows.
+ */
+export function rowFromHash(hash: string, ids: readonly string[]): string | null {
+  const id = decodeURIComponent(hash.replace(/^#/, ''));
+  return id && ids.includes(id) ? id : null;
+}
 
 // ---------------------------------------------------------------------------
 // Main page
@@ -122,6 +132,19 @@ export function Insights() {
     () => insights.map(toActionRow).filter((r) => !lifecycle.hidden.has(r.id)),
     [insights, lifecycle.hidden],
   );
+
+  // A link to one action (`#<rowId>`) opens that row and brings it on screen, once.
+  const focusId = useMemo(
+    () => (typeof window === 'undefined' ? null : rowFromHash(window.location.hash, activeInsights.map((r) => r.id))),
+    [activeInsights],
+  );
+  const focused = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusId || focused.current === focusId) return;
+    focused.current = focusId;
+    setActiveFilter(ALL_FILTER);
+    requestAnimationFrame(() => document.querySelector(`[data-action-id="${focusId}"]`)?.scrollIntoView({ block: 'center' }));
+  }, [focusId]);
 
   // Only the pages that actually have an action, in the canonical page order.
   // One chip is not a filter, so the row is dropped entirely below two.
@@ -320,6 +343,9 @@ export function Insights() {
         </div>
       )}
 
+      {/* The plan writer's suggestions: one code-written row, not a stored action. */}
+      {!isLoading && activeFilter === ALL_FILTER && <SuggestionReviewRow className="mt-8" />}
+
       {/* ════════ Empty states ════════ */}
       {!isLoading && totalActive === 0 && (
         lastActionsGeneratedAt ? (
@@ -386,53 +412,14 @@ export function Insights() {
             </div>
 
             <div className="mt-4 flex flex-col gap-2">
-              {band.actions.map((row) => {
-                const area = actionArea(row.type, row.category);
-                return (
-                  <ActionItem
-                    key={row.id}
-                    full
-                    rowId={row.id}
-                    foundAt={row.createdAt}
-                    updatedAt={row.updatedAt}
-                    spendCut={row.isSpendCut}
-                    title={row.title}
-                    tag={(row.type ?? row.category ?? 'general').toUpperCase()}
-                    // The label is dropped when a page filter is on and every
-                    // row on screen is already that page, so the tag would
-                    // repeat the chip above it once per row. The tone stays.
-                    area={
-                      activeFilter === ALL_FILTER
-                        ? { label: area.label, tone: area.tone }
-                        : { tone: area.tone }
-                    }
-                    description={row.description}
-                    impact={row.impact ?? ''}
-                    impactColor={row.impactColor}
-                    chatPrompt={row.chatPrompt}
-                    evidence={row.evidence ?? undefined}
-                    amount={row.amount ?? undefined}
-                    // Whether this row's figure is money back. A row where it is
-                    // not prints its own words in the pill rather than a
-                    // money-shaped label that would read as a saving.
-                    handsMoneyBack={row.handsMoneyBack}
-                    effort={row.effort ?? undefined}
-                    transactions={row.transactions}
-                    txnCount={row.txnCount}
-                    txnScope={row.txnScope ?? undefined}
-                    // The server's drill where there is one, or the page this
-                    // action is about. The catch-all area has no page, and
-                    // "Open Overview" used to navigate nowhere.
-                    destination={
-                      row.drill ??
-                      (area.link ? { label: `Open ${area.label}`, href: area.link } : undefined)
-                    }
-                    onComplete={() => lifecycle.act(row.id, 'completed')}
-                    onSnooze={() => lifecycle.act(row.id, 'snoozed')}
-                    onDismiss={() => lifecycle.act(row.id, 'dismissed')}
-                  />
-                );
-              })}
+              {band.actions.map((row) => (
+                <ActionItem
+                  key={row.id}
+                  full
+                  defaultOpen={row.id === focusId}
+                  {...actionItemProps(row, lifecycle, { showAreaLabel: activeFilter === ALL_FILTER })}
+                />
+              ))}
             </div>
           </section>
         ))}

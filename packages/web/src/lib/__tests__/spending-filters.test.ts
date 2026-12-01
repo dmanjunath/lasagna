@@ -78,6 +78,12 @@ describe('spendFilterFromQuery', () => {
     expect(spendFilterFromQuery('?period=2026').period).toBe('2026');
   });
 
+  it('reads ?month= (a suggestion link) as that month', () => {
+    expect(spendFilterFromQuery('?month=2026-10').period).toBe('2026-10');
+    expect(spendFilterFromQuery('?month=2026').period).toBeNull();
+    expect(spendFilterFromQuery('?period=2026-08&month=2026-10').period).toBe('2026-08');
+  });
+
   it('ignores a period it cannot land on', () => {
     for (const bad of ['august', '2026-13', '2026-1', '20260-01', '']) {
       expect(spendFilterFromQuery(`?period=${bad}`).period).toBeNull();

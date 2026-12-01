@@ -7,6 +7,7 @@ import { cn } from '../../lib/utils';
 import { Button, SegmentedControl } from '../uikit';
 import { useBodyScrollLock } from '../../lib/hooks/use-body-scroll-lock';
 import { useSheetDrag } from '../../lib/hooks/use-sheet-drag';
+import { useSuggestionState } from '../../hooks/useSuggestions';
 import { PickerSearch, SelectAllBar } from '../common/PickerBits';
 import { ITEM_CLASS, PANEL_CLASS, TriggerInner, triggerClass, type ToolbarField } from '../common/OptionMenu';
 import { EMPTY_FILTERS, STATUS_FIELDS, filtersToSearchParams, filtersFromQuery, type TxnFilters } from './TransactionFilters';
@@ -200,6 +201,8 @@ function MerchantList({ selected, onChange }: { selected: string[]; onChange: (n
 // ---------------------------------------------------------------------------
 
 export function StatusFields({ filters, onChange }: { filters: TxnFilters; onChange: (f: TxnFilters) => void }) {
+  // The option shows only while some transaction has a pending suggestion.
+  const suggestionCount = useSuggestionState().counts.transactions;
   return (
     <div className="flex flex-col gap-3">
       {STATUS_FIELDS.map((s) => (
@@ -230,12 +233,26 @@ export function StatusFields({ filters, onChange }: { filters: TxnFilters; onCha
           ]}
         />
       </div>
+      {(suggestionCount > 0 || filters.hasSuggestion !== 'any') && (
+        <div>
+          <div className="mb-1 text-[12px] font-medium text-content-muted">Has suggestion</div>
+          <SegmentedControl
+            aria-label="Has suggestion"
+            value={filters.hasSuggestion}
+            onChange={(hasSuggestion) => onChange({ ...filters, hasSuggestion })}
+            options={[
+              { value: 'any', label: 'Any' },
+              { value: 'only', label: 'Only' },
+            ]}
+          />
+        </div>
+      )}
     </div>
   );
 }
 
 export function StatusPicker({ filters, onChange, toolbar }: { filters: TxnFilters; onChange: (f: TxnFilters) => void; toolbar?: ToolbarField }) {
-  const set = STATUS_FIELDS.filter((s) => filters[s.key] !== 'any').length + (filters.source !== 'any' ? 1 : 0);
+  const set = STATUS_FIELDS.filter((s) => filters[s.key] !== 'any').length + (filters.source !== 'any' ? 1 : 0) + (filters.hasSuggestion !== 'any' ? 1 : 0);
   return (
     <PickerShell label={set === 0 ? 'Any status' : `${set} set`} toolbar={toolbar} title="Status" panelClassName="p-3">
       {() => <StatusFields filters={filters} onChange={onChange} />}

@@ -16,6 +16,7 @@ import {
   wholeMoney,
   type ActionAmount,
 } from './spend-cuts';
+import { actionArea } from './action-destination';
 
 /** The workflow behind the rows that carry figures, receipts and transactions. */
 export const SPEND_CUTS_PRODUCER = 'spend-cuts';
@@ -57,6 +58,8 @@ export interface ApiActionRow {
   updatedAt?: string;
   /** The step of the path this action serves. Null when it serves none. */
   pathStepKey: string | null;
+  /** The plan step (seed) the engine wrote this row for. Null on a row with none, absent on an older API. */
+  seedKey?: string | null;
   /** Which workflow wrote the row. Absent on a fixture that models only one. */
   producer?: string;
   /** Which finding this is, for a detected row. Null on a model-authored one. */
@@ -299,4 +302,46 @@ export function savingsSentence(shown: ActionRow[]): string | null {
   }
   const lead = shown.length === 2 ? 'Do both of these' : `Do all ${shown.length} of these`;
   return `${lead} and you save ${figures.join(', plus ')}.`;
+}
+
+/**
+ * The props an Actions page row (`ActionItem`) takes for one action, so every
+ * page that lists actions (Actions, the plan document's What to do now) renders
+ * the same row, wired to the same lifecycle. `showAreaLabel` drops the page tag
+ * where every row on screen is already that page; the tone stays.
+ */
+export function actionItemProps(
+  row: ActionRow,
+  lifecycle: { act: (id: string, verb: 'completed' | 'snoozed' | 'dismissed') => void },
+  opts: { showAreaLabel: boolean },
+) {
+  const area = actionArea(row.type, row.category);
+  return {
+    rowId: row.id,
+    foundAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    spendCut: row.isSpendCut,
+    title: row.title,
+    tag: (row.type ?? row.category ?? 'general').toUpperCase(),
+    area: opts.showAreaLabel ? { label: area.label, link: area.link, tone: area.tone } : { tone: area.tone },
+    description: row.description,
+    impact: row.impact ?? '',
+    impactColor: row.impactColor,
+    chatPrompt: row.chatPrompt,
+    evidence: row.evidence ?? undefined,
+    amount: row.amount ?? undefined,
+    // Whether this row's figure is money back. A row where it is not prints its
+    // own words in the pill rather than a money-shaped label that would read as a saving.
+    handsMoneyBack: row.handsMoneyBack,
+    effort: row.effort ?? undefined,
+    transactions: row.transactions,
+    txnCount: row.txnCount,
+    txnScope: row.txnScope ?? undefined,
+    // The server's drill where there is one, or the page this action is about.
+    // The catch-all area has no page, and "Open Overview" used to navigate nowhere.
+    destination: row.drill ?? (area.link ? { label: `Open ${area.label}`, href: area.link } : undefined),
+    onComplete: () => lifecycle.act(row.id, 'completed'),
+    onSnooze: () => lifecycle.act(row.id, 'snoozed'),
+    onDismiss: () => lifecycle.act(row.id, 'dismissed'),
+  };
 }

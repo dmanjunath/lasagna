@@ -30,6 +30,11 @@ import { ChipBadge, transactionsHref } from '../components/transactions/Transact
 import { OptionMenu } from '../components/common/OptionMenu';
 import { RulesPanel } from '../components/rules/RulesPanel';
 import { RankedBreakdown, type Side as BreakdownSide } from '../components/spending/RankedBreakdown';
+import { SuggestionPanel } from '../components/suggestions/SuggestionPanel';
+import { SuggestionTag } from '../components/suggestions/SuggestionTag';
+import { SuggestionModeToggle } from '../components/suggestions/SuggestionModeToggle';
+import { useSuggestionMode } from '../hooks/useSuggestionMode';
+import { useSuggestionDecisions } from '../hooks/useSuggestions';
 import { rankWithMoneyBackLast, signedTotal } from '../lib/money-back';
 import { useActiveTheme } from '../components/uikit/design';
 import { CategoryMultiSelect, scopeChipProps, useCategoryChips } from '../components/common/CategoryMultiSelect';
@@ -290,6 +295,7 @@ function BreakdownSection({
                     style={{ width: `${barPct}%`, minWidth: row.total > 0 ? '1.75rem' : 0, background: fill }}
                   />
                   <span className="relative z-[1] min-w-0 flex-1 truncate pl-2.5 text-[13.5px] font-semibold" title={row.label}>{row.label}</span>
+                  <SuggestionTag entityIds={ids} surface="categories" className="relative z-[1] ml-2" />
                   <span className={cn('relative z-[1] ui-tnum shrink-0 pl-2 text-[13.5px] font-bold tabular-nums', back && 'text-positive')}>
                     {back ? `${formatCurrency(-row.total)} back` : formatCurrency(row.total)}
                   </span>
@@ -355,6 +361,7 @@ function BreakdownSection({
                         style={{ width: `${childPct}%`, minWidth: child.total > 0 ? '1.5rem' : 0, background: fill }}
                       />
                       <span className="relative z-[1] min-w-0 flex-1 truncate pl-2.5 text-[13px] font-medium text-content-secondary" title={childLabel}>{childLabel}</span>
+                      {child.key && <SuggestionTag entityIds={[child.key]} surface="categories" className="relative z-[1] ml-2" />}
                       <span className="relative z-[1] ui-tnum shrink-0 pl-2 text-[13px] font-semibold tabular-nums">{formatCurrency(child.total)}</span>
                     </span>
                     {childDrillable ? (
@@ -394,6 +401,12 @@ export function Spending() {
   // halves of what the sender was looking at — the categories AND the period —
   // or the recipient reads the right filter over the wrong month.
   const arrived = useMemo(() => spendFilterFromQuery(window.location.search), []);
+  // A suggestion's link ends in #suggestions. Read it now: the address bar is rewritten below.
+  const arrivedForSuggestion = useMemo(() => window.location.hash === '#suggestions', []);
+  // A suggestion's link opens the page in suggestion mode: its categories with Approve and Deny on top.
+  const suggestionMode = useSuggestionMode();
+  const enterSuggestionMode = suggestionMode.set;
+  useEffect(() => { if (arrivedForSuggestion) enterSuggestionMode(true); }, [arrivedForSuggestion, enterSuggestionMode]);
 
   // Period navigation. The granularity is the period string's length, the way
   // the chart already derives it; no second parameter to disagree with it.
@@ -487,6 +500,8 @@ export function Spending() {
   const loadData = useCallback(() => {
     setRefreshKey((k) => k + 1);
   }, []);
+  // A Yes, No or Undo moves categories and transactions this page totals.
+  useSuggestionDecisions(loadData);
 
   // Detect linked accounts and credit card balances, from the server's facts
   // so the card total skips excluded accounts and respects the invert override.
@@ -914,8 +929,10 @@ export function Spending() {
       {/* ════════ Header — title/lede row, then a single non-wrapping controls
            row (desktop-only Sync keeps it to one line at 390px). */}
       <header className="flex flex-col gap-0 md:gap-4 xl:flex-row xl:items-end xl:justify-between">
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
           <PageTitle>Spending</PageTitle>
+          {/* A phone's title is in the top bar: there the toggle rides with the breakdown it acts on. */}
+          <SuggestionModeToggle surface="categories" className="hidden md:inline-flex" />
         </div>
 
         {/* Granularity toggle + month stepper (+ sync when admin, desktop only). */}
@@ -1208,6 +1225,8 @@ export function Spending() {
             icon={<Receipt size={24} />}
             title={`No spending in ${periodDisplayLabel}`}
           />
+          {/* A category suggestion stays answerable in a month with no spending, where no breakdown carries the toggle. */}
+          <SuggestionPanel surface="categories" scrollOnArrival={arrivedForSuggestion} className="mt-4" />
         </div>
       )}
 
@@ -1263,7 +1282,10 @@ export function Spending() {
       {hasLoadedSummary && !noData && (breakdownHasRows || filteredEmpty) && (
         <section className="mt-10">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 pb-4">
-            <h2 className="font-editorial text-[19px] sm:text-[20px] font-bold tracking-[-0.018em]">Spending breakdown</h2>
+            <div className="flex items-center gap-3">
+              <h2 className="font-editorial text-[19px] sm:text-[20px] font-bold tracking-[-0.018em]">Spending breakdown</h2>
+              <SuggestionModeToggle surface="categories" variant="chip" className="md:hidden" />
+            </div>
             {/* No rows to break down or sort, so the controls for doing that go
                  with them rather than sitting over an explanation. */}
             {!filteredEmpty && (
@@ -1300,6 +1322,7 @@ export function Spending() {
             </div>
             )}
           </div>
+          {suggestionMode.on && <SuggestionPanel surface="categories" scrollOnArrival={arrivedForSuggestion} className="mb-3" />}
           <div className={cn(
             'divide-y divide-line overflow-hidden rounded-ui-xl border border-line bg-panel shadow-ui-sm transition-opacity duration-200',
             loadingSummary && 'opacity-50',

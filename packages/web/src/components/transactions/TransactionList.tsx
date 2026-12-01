@@ -141,7 +141,7 @@ function FilterPill({ label, icon, strong, onClick }: {
 export function TxnRow({
   merchant, icon, isIncome, categoryNode, date, amount, accountName, excluded, onOpenDetail,
   showDate = true, onMerchantClick, onAccountClick, selected, selecting, onToggleSelect,
-  columns, accountIcon, onRenameMerchant, categoryPill, merchantIsFilter,
+  columns, accountIcon, onRenameMerchant, categoryPill, merchantIsFilter, tag,
 }: {
   merchant: string;
   icon: React.ReactNode;
@@ -183,6 +183,8 @@ export function TxnRow({
   categoryPill?: { label: string; icon?: React.ReactNode; onFilter?: () => void; inert?: boolean; editor?: React.ReactNode };
   /** The merchant is already the active filter: plain text, not a pill that does nothing. */
   merchantIsFilter?: boolean;
+  /** A pending plan writer suggestion's tag, before the amount. */
+  tag?: React.ReactNode;
 }) {
   const showCheckbox = selecting || selected;
   const [editing, setEditing] = useState(false);
@@ -316,6 +318,7 @@ export function TxnRow({
           {showDate && <span className="ui-tnum shrink-0 whitespace-nowrap">{formatStoredDay(date)}</span>}
           {accountName && <span className="hidden min-w-0 sm:inline-flex">{accountPill(false)}</span>}
           {(categoryPill || columns) && <span className="flex min-w-0 items-center">{categoryCell}</span>}
+          {tag && <span className="flex shrink-0 sm:hidden">{tag}</span>}
         </div>
       </div>
       {columns && (
@@ -334,6 +337,7 @@ export function TxnRow({
           )}
         </>
       )}
+      {tag && <span className="hidden shrink-0 sm:flex">{tag}</span>}
       {onMerchantClick && onOpenDetail ? (
         <button
           type="button"

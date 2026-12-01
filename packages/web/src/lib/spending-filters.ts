@@ -58,7 +58,9 @@ export function spendFilterFromQuery(queryString: string): { filter: SpendFilter
   const exclude = params.get('excludeCategories');
   if (exclude) filter.exclude = exclude.split(',').filter((id) => CATEGORY_ID_RE.test(id));
 
-  const period = params.get('period');
+  // `month` is how a suggestion links to the month a category last had spending.
+  const month = params.get('month');
+  const period = params.get('period') ?? (month && month.length === 7 ? month : null);
   return { filter, period: period && PERIOD_RE.test(period) ? period : null };
 }
 

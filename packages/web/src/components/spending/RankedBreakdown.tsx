@@ -6,6 +6,7 @@ import { paceVerdict } from '../../lib/spending-pace';
 import { rankWithMoneyBackLast } from '../../lib/money-back';
 import { SegmentedControl } from '../uikit';
 import type { RollupRow } from '../../pages/spending';
+import { SuggestionTag } from '../suggestions/SuggestionTag';
 
 // The app's Spending breakdown on the web (owner decision 2026-11-23, Noodle
 // only, through the `breakdown: "ranked"` skin): one row per group or category
@@ -178,10 +179,12 @@ export function RankedBreakdown({
                 <span className="flex min-w-0 flex-1 flex-col gap-1.5">
                   <span className="flex items-baseline gap-2">
                     <span className="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-content" title={row.label}>{row.label}</span>
+                    <SuggestionTag entityIds={ids} surface="categories" className="hidden self-center sm:inline-flex" />
                     <span className={cn('ui-tnum shrink-0 whitespace-nowrap text-[14.5px] font-bold tabular-nums', back ? 'text-[rgb(var(--ui-positive))]' : 'text-content')}>{amount}</span>
                   </span>
                   {!back && track((row.total / max) * 100, display)}
                   {pace(verdict)}
+                  <SuggestionTag entityIds={ids} surface="categories" className="self-start sm:hidden" />
                 </span>
                 {several ? (
                   <ChevronDown size={16} className={cn('shrink-0 text-content-faint transition-transform', isOpen && 'rotate-180')} aria-hidden />
@@ -211,6 +214,7 @@ export function RankedBreakdown({
                         <span className="flex min-w-0 flex-1 flex-col gap-1.5">
                           <span className="flex items-baseline gap-2">
                             <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-content-secondary" title={label}>{label}</span>
+                            {c.key && <SuggestionTag entityIds={[c.key]} surface="categories" className="self-center" />}
                             <span className={cn('ui-tnum shrink-0 whitespace-nowrap text-[13.5px] font-semibold tabular-nums', cBack ? 'text-[rgb(var(--ui-positive))]' : 'text-content')}>
                               {cBack ? `${formatAmount(-c.total)} back` : formatAmount(c.total)}
                             </span>

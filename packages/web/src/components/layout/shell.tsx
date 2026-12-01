@@ -94,7 +94,7 @@ export function Shell({ children }: ShellProps) {
   // pages don't render their own Back on mobile.
   const MAIN_PAGES = new Set([
     '/', '/insights', '/goals', '/chat', '/retirement', '/portfolio',
-    '/spending', '/debt', '/tax', '/financial-level', '/accounts', '/profile', '/plans',
+    '/spending', '/debt', '/tax', '/financial-level', '/accounts', '/profile', '/scenarios',
   ]);
   // A page can supply its own back step (a chat thread, step 2 of a form).
   // Wherever the bar shows Back, the edge swipe means Back too, never the menu.

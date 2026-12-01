@@ -19,6 +19,7 @@ export function SegmentedControl<T extends string>({
   tone = 'neutral',
   stretch = true,
   className,
+  disabled = false,
   'aria-label': ariaLabel,
 }: {
   value: T;
@@ -31,6 +32,8 @@ export function SegmentedControl<T extends string>({
    * Pass false when the control sits in a horizontal scroller or inline row. */
   stretch?: boolean;
   className?: string;
+  /** Every segment off (the selection still shows), e.g. while what it compares is being written. */
+  disabled?: boolean;
   'aria-label'?: string;
 }) {
   // Radio-group keyboard model: one Tab stop (the checked segment), arrows move
@@ -51,6 +54,7 @@ export function SegmentedControl<T extends string>({
       onKeyDown={onKeyDown}
       role="radiogroup"
       aria-label={ariaLabel}
+      aria-disabled={disabled || undefined}
       className={cn(
         'items-center gap-0.5 rounded-ui-md border border-line bg-canvas-sunken p-0.5',
         stretch ? 'flex w-full sm:inline-flex sm:w-auto' : 'inline-flex w-max',
@@ -66,6 +70,7 @@ export function SegmentedControl<T extends string>({
             role="radio"
             aria-checked={active}
             tabIndex={active || (!hasChecked && i === 0) ? 0 : -1}
+            disabled={disabled}
             onClick={() => { if (!active) hapticLight(); onChange(opt.value); }}
             className={cn(
               'ui-focus rounded-[calc(var(--ui-r-md)-3px)] font-medium transition-all duration-150 ease-ui',
@@ -81,6 +86,7 @@ export function SegmentedControl<T extends string>({
                   ? 'bg-brand-soft text-brand shadow-ui-sm'
                   : 'bg-panel text-content shadow-ui-sm'
                 : 'text-content-muted hover:text-content',
+              'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:text-content-muted',
             )}
           >
             {opt.label}

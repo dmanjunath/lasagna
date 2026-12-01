@@ -13,7 +13,9 @@ import { Badge, Button, EmptyState, Skeleton, TextLink, useToast } from '../comp
 import { TransactionDetail, type DetailTx } from '../components/transactions/TransactionDetail';
 import { transactionsHref } from '../components/transactions/TransactionFilters';
 import { ActionItem } from '../components/common/action-item';
-import { levelStateOf, SegmentedRail, LegendSwatch } from '../components/common/level-rail';
+import { SegmentedRail, LegendSwatch } from '../components/common/level-rail';
+import { Track } from '../components/common/track';
+import { stageHelpPrompt, stageMarkControl, stageMarkedLine, stageProgress, stageState, type JourneyStage } from '../lib/journey';
 import { BriefingCard, GREETING_CLS } from '../components/home/BriefingCard';
 import { actionSentence, netWorthChange, quickLinks } from '../lib/home-briefing';
 import { formatStoredDay } from '../lib/utils';
@@ -49,20 +51,6 @@ interface BillCard {
   dueDate: Date;
   daysAway: number;
   accountId: string | null;
-}
-
-interface LevelStep {
-  id: string;
-  order: number;
-  kind: string;
-  title: string;
-  subtitle: string;
-  description: string;
-  status: string;
-  progress: number;
-  action: string;
-  current: number | null;
-  target: number | null;
 }
 
 interface MonthFlow {
@@ -149,15 +137,6 @@ const fmtUsd = (n: number, frac = 0) =>
     ? HIDDEN_AMOUNT
     : n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: frac, minimumFractionDigits: frac });
 
-function formatMoneyShort(n: number): string {
-  if (isAmountsHidden()) return HIDDEN_AMOUNT;
-  const abs = Math.abs(n);
-  const sign = n < 0 ? '−' : '';
-  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(abs >= 1e7 ? 0 : 1)}M`;
-  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(abs >= 1e4 ? 0 : 1)}K`;
-  return `${sign}$${Math.round(abs)}`;
-}
-
 function greetingForHour(h: number) {
   if (h < 5) return 'Good evening'; // overnight reads as late night, not morning
   if (h < 12) return 'Good morning';
@@ -166,22 +145,6 @@ function greetingForHour(h: number) {
 }
 
 // ─── Small presentational primitives (Bright --ui-* tokens) ────────────────────
-
-/** A rounded progress track with a colored fill. */
-function Track({ pct, color, shine = false }: { pct: number; color: string; shine?: boolean }) {
-  return (
-    <div className="h-[9px] rounded-full bg-canvas-sunken overflow-hidden">
-      <div
-        className="h-full rounded-full relative"
-        style={{
-          width: `${Math.max(0, Math.min(100, pct))}%`,
-          background: color,
-          boxShadow: shine ? 'inset 0 1px 0 rgba(255,255,255,0.4)' : undefined,
-        }}
-      />
-    </div>
-  );
-}
 
 const SHAPE_KEY = 'home-briefing-shape';
 /**
@@ -264,8 +227,7 @@ export function SimpleHome() {
   const [nwHistory, setNwHistory] = useState<{ date: string; value: number }[]>([]);
   const [upcomingBill, setUpcomingBill] = useState<BillCard | null>(null);
   const [askDraft, setAskDraft] = useState('');
-  const [currentStep, setCurrentStep] = useState<LevelStep | null>(null);
-  const [levelSteps, setLevelSteps] = useState<{ id: string; order: number; title: string; status: string; rateShaped: boolean }[]>([]);
+  const [levelStages, setLevelStages] = useState<JourneyStage[]>([]);
   const [levelCurrentId, setLevelCurrentId] = useState<string>('');
   const [levelLoading, setLevelLoading] = useState(true);
   // One flag per request, not one for the page. Every card on Home now paints
@@ -323,72 +285,39 @@ export function SimpleHome() {
   // second idea of "you are here", which is two things that can disagree about
   // one fact. There is now one.
   const applyPath = useCallback((path: FinancialPath) => {
-    const { steps, currentStepId } = path;
-    const found = steps.find((s) => s.id === currentStepId) ?? steps[0];
-    setCurrentStep(
-      found
-        ? {
-            id: found.id,
-            order: found.order,
-            kind: found.kind,
-            title: found.title,
-            subtitle: found.subtitle,
-            description: found.description,
-            status: found.status,
-            progress: found.progress,
-            action: found.action,
-            current: found.current,
-            target: found.target,
-          }
-        : null,
-    );
-    // `rateShaped` travels with the step, because the rail's states are read
-    // from it and this summary paints the same rail the path page does.
-    setLevelSteps(steps.map((s) => ({ id: s.id, order: s.order, title: s.title, status: s.status, rateShaped: s.rateShaped })));
-    setLevelCurrentId(currentStepId);
+    setLevelStages(path.stages);
+    setLevelCurrentId(path.currentStageKey);
   }, []);
 
   const loadPath = useCallback(() => {
     return api
       .getFinancialPath()
       .then(applyPath)
-      .catch(() => { setCurrentStep(null); setLevelSteps([]); });
+      .catch(() => { setLevelStages([]); });
   }, [applyPath]);
 
-  const markCurrentStep = useCallback(
-    async (status: 'done' | 'not_applicable' | 'pending') => {
-      const step = currentStep;
-      if (!step) return;
-      try {
-        applyPath(await api.markPathStep(step.id, status));
-        // Both marks move the card on to a different step, so without this the
-        // one they acted on is off the screen, unnamed, with no way back. The
-        // step card on /financial-level says the same thing the same way.
-        if (status !== 'pending') {
-          toast({
-            tone: 'positive',
-            title:
-              status === 'done'
-                ? maskCurrencyInText(`${step.title} is done`)
-                : maskCurrencyInText(`${step.title} is off your path`),
-            duration: 8000,
-            // Home moves the card on to the next step, so once this toast
-            // expires there is no way back to the one they just acted on.
-            action: {
-              label: status === 'done' ? 'Undo' : 'Put back',
-              onClick: () => {
-                void api.markPathStep(step.id, 'pending').then(applyPath).catch(() => loadPath());
-              },
-            },
-          });
-        }
-      } catch {
-        toast({ tone: 'negative', title: "Couldn't update this step. Try again." });
-        await loadPath();
-      }
-    },
-    [applyPath, currentStep, loadPath, toast],
-  );
+  const markCurrentStep = useCallback(async () => {
+    const stage = levelStages.find((s) => s.key === levelCurrentId);
+    if (!stage) return;
+    try {
+      applyPath(await api.markPathStep(stage.key, 'done'));
+      // The card moves on to the next stage, so the toast is the way back.
+      toast({
+        tone: 'positive',
+        title: stageMarkedLine(stage, 'done'),
+        duration: 8000,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            void api.markPathStep(stage.key, 'pending').then(applyPath).catch(() => loadPath());
+          },
+        },
+      });
+    } catch {
+      toast({ tone: 'negative', title: "Couldn't update this step. Try again." });
+      await loadPath();
+    }
+  }, [applyPath, levelStages, levelCurrentId, loadPath, toast]);
 
   useEffect(() => {
     const BIG_CATEGORIES = new Set(['housing', 'debt_payment', 'transportation', 'insurance', 'utilities']);
@@ -715,21 +644,16 @@ export function SimpleHome() {
             {breakdown && (
 
             <LevelSection
-              step={currentStep}
-              steps={levelSteps}
-              currentStepId={levelCurrentId}
+              stages={levelStages}
+              currentStageKey={levelCurrentId}
+              canMark={!user?.isDemo}
               loading={levelLoading}
               onHelp={() => {
-                if (!currentStep) return;
-                // The same words /financial-level hands off with, because it is
-                // the same button on the same step.
-                openChat(
-                  `Walk me through step ${currentStep.order} of my financial path, "${currentStep.title}". What exactly should I do on this step, and why does it sit where it does?`,
-                  currentStep.title,
-                );
+                const stage = levelStages.find((s) => s.key === levelCurrentId);
+                // The same words /financial-level hands off with: the same button on the same stage.
+                if (stage) openChat(stageHelpPrompt(stage), stage.title);
               }}
-              onDid={() => markCurrentStep('done')}
-              onSetAside={() => markCurrentStep('not_applicable')}
+              onDid={markCurrentStep}
               onSetupProfile={() => setLocation('/profile')}
             />
             )}
@@ -1076,7 +1000,7 @@ function NetWorthBreakdown({
   );
 }
 
-// ─── Personalized Financial Journey section ─────────────────────────────────────
+// ─── Financial journey section ──────────────────────────────────────────────────
 
 /** The financial-level standing, echoing the /financial-level hero (a level
  *  ladder), so it reads as its own thing — not another action card. */
@@ -1265,22 +1189,19 @@ export function ActionsSection({
 }
 
 export function LevelSection({
-  step, steps, currentStepId, loading,
-  onHelp, onDid, onSetAside, onSetupProfile,
+  stages, currentStageKey, canMark, loading, onHelp, onDid, onSetupProfile,
 }: {
-  step: LevelStep | null;
-  steps: { id: string; order: number; title: string; status: string; rateShaped: boolean }[];
-  currentStepId: string;
+  stages: JourneyStage[];
+  currentStageKey: string;
+  /** False for a demo account, whose every write the API refuses. */
+  canMark: boolean;
   loading: boolean;
   onHelp: () => void;
   onDid: () => void | Promise<void>;
-  onSetAside: () => void | Promise<void>;
   onSetupProfile: () => void;
 }) {
-  // Which mark is in flight. Calling a step done reopens the order, which takes
-  // as long as a model call, so the control has to say it is working.
-  const [busy, setBusy] = useState<null | 'done' | 'not_applicable'>(null);
-  const working = busy !== null;
+  // The tick in flight, so the button says it is working.
+  const [busy, setBusy] = useState(false);
 
   const shell = (children: React.ReactNode) => (
     <section className="relative rounded-ui-xl border border-line bg-panel shadow-ui-sm p-6 sm:p-7">
@@ -1296,7 +1217,7 @@ export function LevelSection({
   const heading = (
     <div className="flex items-center justify-between gap-4">
       <h2 className="font-editorial text-[21px] sm:text-[22px] font-bold leading-[1.1] tracking-[-0.02em]">
-        Personalized Financial Journey
+        Financial journey
       </h2>
       <TextLink href="/financial-level" className="shrink-0">All steps</TextLink>
     </div>
@@ -1314,20 +1235,8 @@ export function LevelSection({
     );
   }
 
-  // The same steps, the same "you are here" and the same length /financial-level
-  // renders, because both came out of the one response the server built.
-  const states = steps.map((s) => levelStateOf(s, currentStepId));
-  const railLabels = steps.map((s) => maskCurrencyInText(`Step ${s.order}: ${s.title}`));
-  const total = steps.length || 1;
-  const doneCount = states.filter((s) => s === 'done').length;
-  const ongoingCount = states.filter((s) => s === 'ongoing').length;
-  const futureCount = states.filter((s) => s === 'future').length;
-  // `steps.length > 0` first: with no path at all every step is vacuously
-  // complete, and the summary would congratulate somebody who has none.
-  const allComplete = steps.length > 0 && steps.every((s) => s.status === 'complete');
-
-
-  if (!step) {
+  const stage = stages.find((s) => s.key === currentStageKey) ?? null;
+  if (!stage) {
     return shell(
       <>
         {heading}
@@ -1341,120 +1250,86 @@ export function LevelSection({
     );
   }
 
-  const isComplete = step.status === 'complete';
-  const pct = Math.max(0, Math.min(100, Math.round(step.progress || 0)));
-  const detail =
-    step.current == null || step.target == null || !(step.target > 0)
-      ? null
-      // A savings rate is a flow, not a balance — see financial-level.tsx.
-      : step.kind === 'savings-rate'
-        ? `${formatMoneyShort(step.current)} of ${formatMoneyShort(step.target)} a month`
-        : `${formatMoneyShort(step.current)} saved of ${formatMoneyShort(step.target)} target`;
+  // The same stages, the same "you are here" /financial-level renders, from the one response.
+  const states = stages.map(stageState);
+  const railLabels = stages.map((s) => maskCurrencyInText(`Step ${s.order}: ${s.title}`));
+  const doneCount = states.filter((s) => s === 'done').length;
+  const ongoingCount = states.filter((s) => s === 'ongoing').length;
+  const futureCount = states.filter((s) => s === 'future').length;
+  const progress = stageProgress(stage);
+  const canTick = canMark && stageMarkControl(stage) === 'mark';
 
   return shell(
     <>
       {heading}
 
-      {/* Standing — a big level numeral beside the honest segmented ladder */}
+      {/* Standing: the stage numeral beside the segmented ladder */}
       <div className="mt-4 grid gap-5 sm:gap-8 sm:grid-cols-[minmax(0,0.85fr)_minmax(0,1fr)] sm:items-center">
         <div className="min-w-0">
           <div className="flex items-baseline gap-2.5">
             <span className="font-editorial text-[46px] sm:text-[54px] font-extrabold leading-[0.85] tracking-[-0.03em] text-[rgb(var(--ui-brand-ink))] ui-tnum">
-              {allComplete ? total : step.order}
+              {stage.order}
             </span>
-            <span className="font-editorial text-[16px] font-bold text-content-muted ui-tnum">of {total}</span>
+            <span className="font-editorial text-[16px] font-bold text-content-muted ui-tnum">of {stages.length}</span>
           </div>
-          {/* Only the all-done line lives here. The step's own card below
-              already names the step, and repeating the title verbatim two
-              lines above it said the same thing twice. */}
-          {allComplete && (
-            <p className="mt-2.5 text-[14px] font-medium leading-[1.5] text-content-secondary max-w-[42ch]">
-              Every layer of the stack is cleared.
-            </p>
-          )}
         </div>
 
-        {steps.length > 0 && (
-          <div className="min-w-0 w-full">
-            <SegmentedRail states={states} labels={railLabels} />
-            <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+        <div className="min-w-0 w-full">
+          <SegmentedRail states={states} labels={railLabels} />
+          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+            <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-content-muted">
+              <LegendSwatch state="done" />{doneCount} done
+            </span>
+            {states.includes('current') && (
               <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-content-muted">
-                <LegendSwatch state="done" />{doneCount} done
+                <LegendSwatch state="current" />You are here
               </span>
-              {!allComplete && (
-                <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-content-muted">
-                  <LegendSwatch state="current" />You are here
-                </span>
-              )}
-              {ongoingCount > 0 && (
-                <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-content-muted">
-                  <LegendSwatch state="ongoing" />{ongoingCount} ongoing
-                </span>
-              )}
-              {futureCount > 0 && (
-                <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-content-muted">
-                  <LegendSwatch state="future" />{futureCount} ahead
-                </span>
-              )}
-            </div>
+            )}
+            {ongoingCount > 0 && (
+              <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-content-muted">
+                <LegendSwatch state="ongoing" />{ongoingCount} ongoing
+              </span>
+            )}
+            {futureCount > 0 && (
+              <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-content-muted">
+                <LegendSwatch state="future" />{futureCount} ahead
+              </span>
+            )}
           </div>
-        )}
+        </div>
       </div>
 
-      {/* Current level focus — what to do next, kept from the level flow */}
-      {!allComplete && (
-        <div className="mt-6 pt-5 border-t border-line">
-          <h3 className="font-editorial text-[16px] font-bold tracking-[-0.015em]"><MaskedText text={step.title} /></h3>
-          {step.subtitle && (
-            <p className="mt-1 text-[13px] leading-[1.4] text-content-muted max-w-[60ch]">{maskCurrencyInText(step.subtitle)}</p>
-          )}
-          {step.description && (
-            <p className="mt-1.5 text-[14px] leading-[1.5] text-content-secondary max-w-[60ch]">{maskCurrencyInText(step.description)}</p>
-          )}
-          {!isComplete && pct > 0 && (
-            <div className="mt-3.5 max-w-[440px]">
-              <Track pct={pct} color="rgb(var(--ui-brand))" />
-              {detail && <div className="mt-2 text-[12px] font-semibold text-content-muted ui-tnum">{maskCurrencyInText(detail)}</div>}
-            </div>
-          )}
-          {/* The same four words for the same four actions the step card on
-              /financial-level offers, because they are the same actions and two
-              vocabularies for one thing read as two features. */}
-          <div className="flex items-center gap-2 mt-4 flex-wrap">
-            <Button size="sm" disabled={working} onClick={onHelp} trailingIcon={<ArrowRight className="h-3.5 w-3.5" />}>
-              Walk me through this
-            </Button>
-            {/* Only where a tick decides anything. A step the figures measure
-                completes itself off the balance behind it, so this button used
-                to accept the press, spend a reorder, and change nothing. */}
-            {step.target === null && (
-              <Button
-                size="sm"
-                variant="ghost"
-                loading={busy === 'done'}
-                disabled={working}
-                leadingIcon={<Check className="h-3.5 w-3.5" />}
-                onClick={async () => { setBusy('done'); try { await onDid(); } finally { setBusy(null); } }}
-              >
-                Mark done
-              </Button>
-            )}
+      {/* The stage you stand on: what it is, how far along, and what to do */}
+      <div className="mt-6 pt-5 border-t border-line">
+        <h3 className="font-editorial text-[16px] font-bold tracking-[-0.015em]"><MaskedText text={stage.title} /></h3>
+        {stage.subtitle && (
+          <p className="mt-1 text-[13px] leading-[1.4] text-content-muted max-w-[60ch]">{maskCurrencyInText(stage.subtitle)}</p>
+        )}
+        {progress && (
+          <div className="mt-3.5 max-w-[440px]">
+            <Track pct={progress.pct} color="rgb(var(--ui-brand))" />
+            {progress.label && <div className="mt-2 text-[12px] font-semibold text-content-muted ui-tnum">{maskCurrencyInText(progress.label)}</div>}
+          </div>
+        )}
+        {/* The same words the stage on /financial-level offers: the same actions. */}
+        <div className="flex items-center gap-2 mt-4 flex-wrap">
+          <Button size="sm" disabled={busy} onClick={onHelp} trailingIcon={<ArrowRight className="h-3.5 w-3.5" />}>
+            Walk me through this
+          </Button>
+          {canTick && (
             <Button
               size="sm"
               variant="ghost"
-              loading={busy === 'not_applicable'}
-              disabled={working}
-              onClick={async () => {
-                setBusy('not_applicable');
-                try { await onSetAside(); } finally { setBusy(null); }
-              }}
+              loading={busy}
+              disabled={busy}
+              leadingIcon={<Check className="h-3.5 w-3.5" />}
+              onClick={async () => { setBusy(true); try { await onDid(); } finally { setBusy(false); } }}
             >
-              Not applicable to me
+              Mark done
             </Button>
-          </div>
+          )}
         </div>
-      )}
-
+      </div>
     </>
   );
 }

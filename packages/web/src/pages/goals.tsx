@@ -7,6 +7,8 @@ import { useChatStore } from '../lib/chat-store';
 import { PageActions } from '../components/common/page-actions';
 import { Badge, Button, button, EmptyState, MaskedText, PageMeta, PageMetaItem, PageMetaSkeleton, Skeleton, TextLink } from '../components/uikit';
 import { PageTitle } from '../components/ds/PageTitle';
+import { SuggestionModeToggle } from '../components/suggestions/SuggestionModeToggle';
+import { SuggestionModeSection } from '../components/suggestions/SuggestionModeSection';
 import { HeaderAction } from '../components/layout/app-header';
 import { useMobileHeader } from '../lib/mobile-header';
 import { formatCurrency, iconFor, goalAccent, GOAL_PRESETS, fetchFundableAccounts, type Account } from './goal-shared';
@@ -151,7 +153,10 @@ export function Goals() {
       {/* ════════ Header ════════ */}
       <header className="flex flex-wrap items-start md:items-end justify-between gap-4 animate-fade-in">
         <div className="min-w-0">
-          <PageTitle className="sm:text-[36px]">Goals</PageTitle>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <PageTitle className="sm:text-[36px]">Goals</PageTitle>
+            <SuggestionModeToggle surface="goals" className="hidden md:inline-flex" />
+          </div>
           {/* Desktop only. On a phone the title is in the top bar, which left
               this line as the first thing on the page, and the summary card
               under it already counts the goals. */}
@@ -166,6 +171,7 @@ export function Goals() {
           </Link>
         )}
       </header>
+      <SuggestionModeSection surface="goals" className="mt-4" />
 
       {/* ════════ Loading skeleton ════════ */}
       {loading && (
@@ -227,7 +233,11 @@ export function Goals() {
           </div>
         ) : activeGoals.length > 0 ? (
           <>
-            <h2 className="mt-9 text-[18px] font-semibold text-content">Your goals</h2>
+            <div className="mt-9 flex items-center gap-3">
+              <h2 className="text-[18px] font-semibold text-content">Your goals</h2>
+              {/* A phone's title is in the top bar: the toggle rides with the goals it acts on. */}
+              <SuggestionModeToggle surface="goals" variant="chip" className="md:hidden" />
+            </div>
             <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
               {activeGoals.map((goal, i) => (
                 <GoalCard

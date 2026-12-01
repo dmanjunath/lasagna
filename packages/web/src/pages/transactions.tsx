@@ -34,6 +34,11 @@ import { useIsMobile } from '../lib/hooks/use-mobile';
 import { RulesPanel } from '../components/rules/RulesPanel';
 import { BulkEditBar, type BulkEdit } from '../components/transactions/BulkEditBar';
 import { OptionMenu } from '../components/common/OptionMenu';
+import { SuggestionBulkBar } from '../components/suggestions/SuggestionBulkBar';
+import { SuggestionStrip } from '../components/suggestions/SuggestionStrip';
+import { SuggestionTag } from '../components/suggestions/SuggestionTag';
+import { SuggestionModeToggle } from '../components/suggestions/SuggestionModeToggle';
+import { useSelectionSuggestions, useSuggestionDecisions } from '../hooks/useSuggestions';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -369,6 +374,7 @@ export function Transactions() {
   // Accounts with institution identity — for the account filter options/chips.
   const { list: accounts } = useAccountsIndex();
   const [refreshKey, setRefreshKey] = useState(0);
+  useSuggestionDecisions(() => setRefreshKey((k) => k + 1));
 
   // Latest-wins: every filters/sort change bumps the seq; responses tagged with
   // an older seq are dropped so a slow page-1 can't clobber newer state.
@@ -611,7 +617,9 @@ export function Transactions() {
     return true;
   }
 
+  const selectionSuggestions = useSelectionSuggestions(selectedIds, clearSelection);
   const bulkProps = {
+    suggestions: selectionSuggestions,
     count: selectedIds.size,
     shownCount: rows.length,
     allShownSelected: rows.length > 0 && rows.every((t) => selectedIds.has(t.id)),
@@ -739,7 +747,9 @@ export function Transactions() {
             // Filtered to one account, every row would repeat its name.
             accountName={filters.accountIds.length === 1 ? undefined : (tx.accountName ?? undefined)}
             excluded={tx.excludedAt != null}
+            tag={<SuggestionTag entityIds={[tx.id]} surface="transactions" />}
           />
+          <SuggestionStrip entityIds={[tx.id]} surface="transactions" className="mx-3 mb-2.5 sm:ml-[68px] sm:mr-5" />
         </div>
         {createRulePrompt?.txId === tx.id && (
           <CreateRuleBar
@@ -767,6 +777,7 @@ export function Transactions() {
     filters.excluded !== 'any' ||
     filters.recurring !== 'any' ||
     filters.source !== 'any' ||
+    filters.hasSuggestion !== 'any' ||
     filters.categories.length > 0 ||
     filters.excludeCategories.length > 0 ||
     filters.accountIds.length > 0 ||
@@ -853,6 +864,7 @@ export function Transactions() {
         <div className="min-w-0">
           <PageTitle>Transactions</PageTitle>
         </div>
+        <SuggestionModeToggle surface="transactions" className="hidden md:inline-flex" on={filters.hasSuggestion === 'only'} onChange={(on) => setFilters({ ...filters, hasSuggestion: on ? 'only' : 'any' })} />
       </header>
 
       {/* Which side of the money, at the top of the page as in the app: one
@@ -904,8 +916,10 @@ export function Transactions() {
           onChange={setFilters}
           accounts={accounts}
           trailing={
-            // Wider screens sort at the end of the toolbar row. Phones sort
-            // from the top of the list, as in the app.
+            <>
+            <div className="hidden shrink-0 items-center empty:hidden sm:flex md:hidden"><SuggestionModeToggle surface="transactions" variant="chip" on={filters.hasSuggestion === 'only'} onChange={(on) => setFilters({ ...filters, hasSuggestion: on ? 'only' : 'any' })} /></div>
+            {/* Wider screens sort at the end of the toolbar row. Phones sort
+                from the top of the list, as in the app. */}
             <div className="hidden shrink-0 sm:block">
               <OptionMenu
                 ariaLabel="Sort"
@@ -916,6 +930,7 @@ export function Transactions() {
                 panelClassName="left-auto right-0"
               />
             </div>
+            </>
           }
           filtersOpen={filtersOpen}
           onFiltersOpenChange={setFiltersOpen}
@@ -935,6 +950,7 @@ export function Transactions() {
         </Alert>
       )}
 
+      {filters.hasSuggestion === 'only' && <SuggestionBulkBar surface="transactions" minItems={2} className="mt-4" onEmpty={() => setFilters((f) => ({ ...f, hasSuggestion: 'any' }))} />}
       {/* ════════ List card ════════ */}
       <div data-txn-list className="mt-4 rounded-ui-xl border border-line bg-panel shadow-ui-sm">
         {/* Phone sort, a row on the list itself as in the app. */}
@@ -951,6 +967,7 @@ export function Transactions() {
               onChange={setSortKey}
             />
           </div>
+          <div className="flex items-center pr-3 empty:hidden"><SuggestionModeToggle surface="transactions" variant="chip" on={filters.hasSuggestion === 'only'} onChange={(on) => setFilters({ ...filters, hasSuggestion: on ? 'only' : 'any' })} /></div>
           </div>
         )}
         {/* Skeleton only before the FIRST rows arrive; later refetches

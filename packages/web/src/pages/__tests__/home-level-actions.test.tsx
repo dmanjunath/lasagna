@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Router } from 'wouter';
 import { ChatStoreProvider } from '../../lib/chat-store';
 import type { Insight } from '../../hooks/useInsights';
+import type { JourneyStage } from '../../lib/journey';
 import { ActionsSection, LevelSection } from '../simple-home';
 
 /**
@@ -49,24 +50,11 @@ function action(
   };
 }
 
-const STEPS = [
-  { id: 'stabilize', order: 1, title: 'Stabilize', status: 'complete', rateShaped: false },
-  { id: 'emergency-fund', order: 2, title: 'Emergency fund', status: 'in_progress', rateShaped: false },
+const STAGES: JourneyStage[] = [
+  { key: 'starter-fund', order: 1, title: 'Save a starter emergency fund of $1,000', subtitle: 'Cash set aside for the first surprise bill', unit: 'usd', target: 1000, current: 1400, progress: 100, status: 'done', markedByUser: false },
+  { key: 'emergency-fund', order: 2, title: 'Emergency fund', subtitle: 'Three months of costs', unit: 'usd', target: 10000, current: 4000, progress: 40, status: 'current', markedByUser: false },
+  { key: 'invest-rate', order: 3, title: 'Save and invest 18% of your income each month', subtitle: 'You save 10% now', unit: 'pct', target: 18, current: 10, progress: 56, status: 'upcoming', markedByUser: false },
 ];
-
-const CURRENT = {
-  id: 'emergency-fund',
-  order: 2,
-  kind: 'emergency-fund',
-  title: 'Emergency fund',
-  subtitle: 'Three months of costs',
-  description: 'Hold three months of spending in cash.',
-  status: 'in_progress',
-  progress: 40,
-  action: 'Save',
-  current: 4000,
-  target: 10000,
-};
 
 function renderActions(actions: Insight[], over: { loading?: boolean; generating?: boolean; failed?: boolean; refreshing?: boolean } = {}) {
   return renderToStaticMarkup(
@@ -88,18 +76,17 @@ function renderActions(actions: Insight[], over: { loading?: boolean; generating
   );
 }
 
-function renderLevel(step: typeof CURRENT | null, steps: typeof STEPS) {
+function renderLevel(stages: JourneyStage[], currentStageKey: string, canMark = true) {
   return renderToStaticMarkup(
     <Router ssrPath="/">
       <ChatStoreProvider>
         <LevelSection
-          step={step}
-          steps={steps}
-          currentStepId={step?.id ?? ''}
+          stages={stages}
+          currentStageKey={currentStageKey}
+          canMark={canMark}
           loading={false}
           onHelp={noop}
           onDid={noop}
-          onSetAside={noop}
           onSetupProfile={noop}
         />
       </ChatStoreProvider>
@@ -261,15 +248,37 @@ describe('home reads a detected row the same way the full surfaces do', () => {
 
 describe('the level section is the ladder, and nothing about actions', () => {
   it('says nothing about actions while standing on a step', () => {
-    const html = words(renderLevel(CURRENT, STEPS));
+    const html = words(renderLevel(STAGES, 'emergency-fund'));
     expect(html).toContain('Emergency fund');
     expect(html).not.toContain('Generate actions');
     expect(html).not.toContain('All actions');
     expect(html).not.toContain('for this step');
   });
 
-  it('still asks for a profile when there is no path, and still says nothing about actions', () => {
-    const html = words(renderLevel(null, []));
+  it('names the section as every other journey surface does, now that the stages are the same for everyone', () => {
+    const html = words(renderLevel(STAGES, 'emergency-fund'));
+    expect(html).toContain('Financial journey');
+    expect(html).not.toContain('Personalized');
+  });
+
+  it('stands on the current stage, with its bar, and offers Mark done but never Not applicable', () => {
+    const html = words(renderLevel(STAGES, 'emergency-fund'));
+    expect(html).toContain('$4,000 of $10,000');
+    expect(html).toContain('Mark done');
+    expect(html).not.toContain('Not applicable');
+  });
+
+  it('offers no tick to a demo account, whose every write the API refuses', () => {
+    expect(words(renderLevel(STAGES, 'emergency-fund', false))).not.toContain('Mark done');
+  });
+
+  it('offers no tick on stage 8 once reached', () => {
+    const fi: JourneyStage = { key: 'financial-independence', order: 8, title: 'Reach financial independence', subtitle: null, unit: 'usd', target: null, current: 0, progress: null, status: 'ongoing', markedByUser: false };
+    expect(words(renderLevel([fi], 'financial-independence'))).not.toContain('Mark done');
+  });
+
+  it('still asks for a profile when there is no journey, and still says nothing about actions', () => {
+    const html = words(renderLevel([], ''));
     expect(html).toContain('Set up your profile');
     expect(html).not.toContain('Generate actions');
   });

@@ -118,6 +118,15 @@ describe('filtersFromQuery', () => {
     expect(filtersToQuery(scoped)).toEqual({ pending: false, excluded: true, recurring: true, source: 'manual' });
   });
 
+  it('round-trips Has suggestion as the link the plan uses, chips it, and sends it as a boolean', () => {
+    const scoped: TxnFilters = { ...EMPTY_FILTERS, hasSuggestion: 'only' };
+    expect(filtersToSearchParams(scoped)).toBe('hasSuggestion=true');
+    expect(filtersFromQuery('?hasSuggestion=true')).toEqual(scoped);
+    expect(filtersToQuery(scoped)).toEqual({ hasSuggestion: true });
+    expect(statusChipLabels(scoped)).toEqual([{ key: 'hasSuggestion', label: 'Has suggestion' }]);
+    expect(hasPanelFilters(scoped)).toBe(true);
+  });
+
   it('ignores a status value it does not know', () => {
     expect(filtersFromQuery('?pending=yes&source=other')).toEqual(EMPTY_FILTERS);
   });

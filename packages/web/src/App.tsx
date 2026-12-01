@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from 'react';
-import { Route, Switch, Redirect, useLocation } from 'wouter';
+import { Route, Switch, Redirect, useLocation, useSearch } from 'wouter';
 import { AuthProvider, useAuth, hasAuthHint } from './lib/auth';
 import { isNativeApp } from './lib/native';
 import { isLockEnabled } from './lib/biometric-lock';
@@ -15,7 +15,8 @@ import { DemoBanner } from './components/common/DemoBanner';
 import { ConfirmProvider } from './components/ds';
 import { ToastProvider, TooltipProvider } from './components/uikit';
 import { useAmountsHidden } from './lib/hide-amounts';
-import { ReportWatcher } from './lib/report-watcher';
+import { ScenarioWatcher } from './lib/scenario-watcher';
+import { scenarioRedirect } from './lib/scenarios';
 
 // Shell pulls framer-motion + mobile/desktop chat panels. Lazy so the initial
 // bundle stays small for first paint; its Suspense falls back to BootCover,
@@ -27,7 +28,6 @@ const TaxStrategy = lazy(() => import('./pages/tax-strategy').then(m => ({ defau
 const RetirementV2 = lazy(() => import('./pages/retirement-v2').then(m => ({ default: m.RetirementV2 })));
 const SavingsGoal = lazy(() => import('./pages/savings-goal').then(m => ({ default: m.SavingsGoal })));
 const PortfolioComposition = lazy(() => import('./pages/portfolio-composition'));
-const FinancialPlanDetailPage = lazy(() => import('./pages/financial-plans/[id]').then(m => ({ default: m.FinancialPlanDetailPage })));
 const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })));
 const Debt = lazy(() => import('./pages/debt').then(m => ({ default: m.Debt })));
 const Spending = lazy(() => import('./pages/spending').then(m => ({ default: m.Spending })));
@@ -35,6 +35,9 @@ const Transactions = lazy(() => import('./pages/transactions').then(m => ({ defa
 const Goals = lazy(() => import('./pages/goals').then(m => ({ default: m.Goals })));
 const NewGoal = lazy(() => import('./pages/goal-new').then(m => ({ default: m.NewGoal })));
 const FinancialLevel = lazy(() => import('./pages/financial-level').then(m => ({ default: m.FinancialLevel })));
+const SuggestionsPage = lazy(() => import('./pages/suggestions').then(m => ({ default: m.SuggestionsPage })));
+const ScenariosPage = lazy(() => import('./pages/scenarios-page').then(m => ({ default: m.ScenariosPage })));
+const ScenarioDetailPage = lazy(() => import('./pages/scenario-detail').then(m => ({ default: m.ScenarioDetailPage })));
 const Insights = lazy(() => import('./pages/insights').then(m => ({ default: m.Insights })));
 const Onboarding = lazy(() => import('./pages/onboarding').then(m => ({ default: m.Onboarding })));
 const QuickImport = lazy(() => import('./pages/quick-import').then(m => ({ default: m.QuickImport })));
@@ -68,6 +71,19 @@ const BiometricLock = lazy(() => import('./components/native/BiometricLock'));
 const SimpleHome = lazy(() => import('./pages/simple-home').then(m => ({ default: m.SimpleHome })));
 const SimpleMoney = lazy(() => import('./pages/simple-money').then(m => ({ default: m.SimpleMoney })));
 const ChatFullPage = lazy(() => import('./components/chat/chat-full-page').then(m => ({ default: m.ChatFullPage })));
+
+// The Retirement page's old plans tab (/retirement?tab=plans) is Financial
+// scenarios now.
+function RetirementRoute() {
+  const to = scenarioRedirect('/retirement', useSearch());
+  return to ? <Redirect to={to} replace /> : <RetirementV2 />;
+}
+
+// An old report link (/financial-plans/:id): the report is a scenario now, with the same id.
+function ReportRedirect() {
+  const [location] = useLocation();
+  return <Redirect to={scenarioRedirect(location, '') ?? '/scenarios'} replace />;
+}
 
 function AppRoutes() {
   const { user, loading } = useAuth();
@@ -207,19 +223,24 @@ function AppRoutes() {
                     <Route path="/debt" component={Debt} />
                     <Route path="/portfolio" component={PortfolioComposition} />
                     <Route path="/tax" component={TaxStrategy} />
-                    {/* The legacy plan pages ran their own projection and
-                        contradicted /retirement. Retirement is the one place
-                        to plan, and its "Retirement plans" tab the one list. */}
-                    <Route path="/plans"><Redirect to="/retirement" /></Route>
+                    {/* Financial scenarios: the list and one scenario. The old
+                        Plans and report pages land there (ids are kept). The
+                        legacy plan pages ran their own projection and
+                        contradicted /retirement, so their routes still go
+                        there. */}
+                    <Route path="/scenarios" component={ScenariosPage} />
+                    <Route path="/scenarios/:id" component={ScenarioDetailPage} />
+                    <Route path="/plans"><Redirect to="/scenarios" replace /></Route>
                     <Route path="/plans/new"><Redirect to="/retirement" /></Route>
                     <Route path="/plans/retirement"><Redirect to="/retirement" /></Route>
                     <Route path="/plans/savings/:id" component={SavingsGoal} />
                     <Route path="/plans/:id"><Redirect to="/retirement" /></Route>
-                    <Route path="/financial-plans"><Redirect to="/retirement?tab=plans" /></Route>
-                    <Route path="/financial-plans/:id" component={FinancialPlanDetailPage} />
+                    <Route path="/financial-plans"><Redirect to="/scenarios" replace /></Route>
+                    <Route path="/financial-plans/:id" component={ReportRedirect} />
                     <Route path="/financial-level" component={FinancialLevel} />
                     <Route path="/insights" component={Insights} />
-                    <Route path="/retirement" component={RetirementV2} />
+                    <Route path="/suggestions" component={SuggestionsPage} />
+                    <Route path="/retirement" component={RetirementRoute} />
                     <Route path="/retirement-v2"><Redirect to="/retirement" /></Route>
                     <Route path="/probability"><Redirect to="/retirement" /></Route>
                     <Route path="/profile" component={Settings} />
@@ -284,7 +305,7 @@ export function App() {
           <AppRoutes />
           {/* Background-report watcher: polls generating advisor reports and
               toasts when one finishes while the user is browsing elsewhere. */}
-          <ReportWatcher />
+          <ScenarioWatcher />
           {/* Sibling of the routes so the lock covers every auth state, login
               included. BiometricLock is lazy so the plugin stays out of the web
               bundle, which left the app rendered and readable until its chunk

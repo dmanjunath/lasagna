@@ -20,13 +20,19 @@ import {
 } from 'lucide-react';
 import { BrandMark, BrandWordmark } from '../components/common/BrandMark';
 import { InfoPopover } from '../components/common/InfoPopover';
-import { Button, Surface, Field, Input, Label, MoneyInput } from '../components/uikit';
+import { Button, Surface, Field, Input, Label, MoneyInput, SegmentedControl, Textarea } from '../components/uikit';
 import {
   EASE, Stagger, Rise, LasagnaLayers, SegmentProgress, StepList, ChoiceField,
   PillChips, IconCards, LineCards, RoundPicker, NumberStepper, FinishBurst,
   VALUE_INPUT, VALUE_TEXT, CHOICE_TEXT,
 } from '../components/onboarding/story';
 import { api } from '../lib/api';
+import { contributionInRange, contributionPercent, type ContributionUnit } from '../lib/contribution';
+import {
+  ASK_LIMIT, ASK_RATE, MATCH_RATE_OPTIONS, MATCH_TEXT_MAX, MATCH_TEXT_PLACEHOLDER,
+  matchDraftFrom, matchErrors, matchFormView, matchUpdates, pickRate, rateChoice,
+  type MatchDraft, type PlanAnswer, type RateChoice, type StoredMatch,
+} from '../lib/employer-match';
 import { useAuth } from '../lib/auth';
 import { cn, formatMoney, latestAdultBirthDate } from '../lib/utils';
 
@@ -119,7 +125,7 @@ const TRI_OPTIONS: Array<{ value: Tri; label: string }> = [
 // Keyed by user, so a second account in the same browser never inherits the
 // first one's answers. Cleared on finish here and on sign-out in auth.tsx.
 const TRI_DRAFT_PREFIX = 'lf_onboarding_tri:';
-type TriDraft = { matchAnswer?: Tri; hdhp?: Tri; pslf?: Tri };
+type TriDraft = { hdhp?: Tri; pslf?: Tri };
 function readTriDraft(userId: string): TriDraft {
   try { return JSON.parse(localStorage.getItem(TRI_DRAFT_PREFIX + userId) ?? '{}') as TriDraft; } catch { return {}; }
 }
@@ -129,6 +135,13 @@ function writeTriDraft(userId: string, d: TriDraft) {
 function clearTriDraft(userId: string) {
   try { localStorage.removeItem(TRI_DRAFT_PREFIX + userId); } catch { /* storage blocked */ }
 }
+
+// The workplace plan question is Yes or No. Leaving it is the unknown, and the
+// answer is stored either way, so it needs no draft.
+const PLAN_OPTIONS: Array<{ value: PlanAnswer; label: string }> = [
+  { value: 'yes', label: 'Yes' },
+  { value: 'no', label: 'No' },
+];
 
 const triToBool = (v: Tri): boolean | null => (v === 'yes' ? true : v === 'no' ? false : null);
 const boolToTri = (v: boolean | null | undefined): Tri => (v === true ? 'yes' : v === false ? 'no' : '');
@@ -493,8 +506,15 @@ export function Onboarding() {
 
   // Step 1 — Income & goals
   const [annualIncome, setAnnualIncome] = useState('');
-  const [matchAnswer, setMatchAnswer] = useState<Tri>('');
-  const [matchPercent, setMatchPercent] = useState('');
+  // The employer match in their own words, and what the API read from it on the
+  // last save (spec §11). The read shows under the words, with Edit.
+  const [match, setMatch] = useState<MatchDraft>(() => matchDraftFrom(null));
+  const [storedMatch, setStoredMatch] = useState<StoredMatch | null>(null);
+  const editMatch = (patch: Partial<MatchDraft>) => setMatch((m) => ({ ...m, ...patch }));
+  // What they put into the plan, typed as a percent of pay or dollars a month.
+  // Stored as a percent of gross pay either way.
+  const [contribution, setContribution] = useState('');
+  const [contributionUnit, setContributionUnit] = useState<ContributionUnit>('pct');
   // Defaulted, so the step is never blocked by a question with no default. It
   // is the middle option, and anyone who cares will change it.
   const [riskTolerance, setRiskTolerance] = useState('moderate');
@@ -508,7 +528,27 @@ export function Onboarding() {
 
   const [linkedViaPlaid, setLinkedViaPlaid] = useState(false);
 
-  const matchPercentId = useId();
+  const matchTextId = useId();
+  const matchRateId = useId();
+  const matchLimitId = useId();
+  const contributionId = useId();
+  const hasWorkplacePlan = match.plan === 'yes';
+  const matchView = matchFormView(match, storedMatch);
+  const matchError = matchErrors(match);
+  const contributionPct = hasWorkplacePlan
+    ? contributionPercent(contribution, contributionUnit, annualIncome ? parseFloat(annualIncome) : null)
+    : null;
+  // More than all of their pay is refused, as Settings refuses it, never saved as 100.
+  const contributionTooHigh = contributionPct != null && !contributionInRange(contributionPct);
+  // A $ answer says the percent it is saved as. Otherwise the blank hint, unless
+  // the match field above already says it.
+  const contributionHint = contributionTooHigh
+    ? contributionUnit === 'usd'
+      ? `That is ${contributionPct}% of your pay, which is more than all of it.`
+      : 'That is more than all of your pay.'
+    : contributionUnit === 'usd' && contributionPct != null
+      ? `That is ${contributionPct}% of your pay.`
+      : null;
 
   // ─── Restore from DB on mount ───────────────────────────
   useEffect(() => {
@@ -532,22 +572,17 @@ export function Onboarding() {
         if (fp.annualIncome) setAnnualIncome(String(fp.annualIncome));
         if (fp.riskTolerance) setRiskTolerance(fp.riskTolerance);
         if (fp.retirementAge) setRetirementAge(String(fp.retirementAge));
-        // 0 is "there is no match"; a number is the match; null is still unknown.
-        if (fp.employerMatchPercent === 0) {
-          setMatchAnswer('no');
-        } else if (fp.employerMatchPercent !== null && fp.employerMatchPercent !== undefined) {
-          setMatchAnswer('yes');
-          setMatchPercent(String(fp.employerMatchPercent));
-        }
+        setMatch(matchDraftFrom(fp));
+        setStoredMatch(fp);
+        if (fp.workplaceContributionPercent != null) setContribution(String(fp.workplaceContributionPercent));
         if (fp.employmentType) setEmploymentType(fp.employmentType);
         if (fp.dependentCount !== null && fp.dependentCount !== undefined) setDependentCount(fp.dependentCount);
         setHdhp(boolToTri(fp.hasHDHP));
         setPslf(boolToTri(fp.isPSLFEligible));
       }
-      // The profile stores "Yes, but I don't know the %" and "I'm not sure" as
-      // unknown, which reads back as unanswered. This browser remembers them.
+      // The profile stores "I'm not sure" as unknown, which reads back as
+      // unanswered. This browser remembers it.
       const draft = readTriDraft(userId);
-      if (fp?.employerMatchPercent == null && draft.matchAnswer) setMatchAnswer(draft.matchAnswer);
       if (fp?.hasHDHP == null && draft.hdhp) setHdhp(draft.hdhp);
       if (fp?.isPSLFEligible == null && draft.pslf) setPslf(draft.pslf);
 
@@ -575,12 +610,15 @@ export function Onboarding() {
     : step === 0 && !stateOfResidence ? 'Add your state to continue.'
     : step === 0 && !filingStatus ? 'Pick a filing status to continue.'
     : step === 1 && !retirementAge ? 'Add a retirement age to continue.'
+    : step === 1 && (matchError.rate || matchError.limit) ? 'Fix your employer match to continue.'
+    : step === 1 && contributionTooHigh ? 'Fix how much of your pay goes into your plan to continue.'
     : null;
 
   // Saves the answers on the current screen. Next and Finish later both use it,
-  // so leaving early never drops what was typed.
-  const saveStep = useCallback(async () => {
-    writeTriDraft(userId, { matchAnswer, hdhp, pslf });
+  // so leaving early never drops what was typed. True when the save read the
+  // employer match's words, so Next stays to show what was read.
+  const saveStep = useCallback(async (): Promise<boolean> => {
+    writeTriDraft(userId, { hdhp, pslf });
     try {
       if (step === 0) {
         await api.updateProfile({ name: name.trim() });
@@ -595,15 +633,17 @@ export function Onboarding() {
           annualIncome: annualIncome ? parseFloat(annualIncome) : null,
         });
       } else if (step === 1) {
-        await api.updateFinancialProfile({
-          // 0 only when the user SAID there is no match. Silence stays null.
-          employerMatchPercent:
-            matchAnswer === 'no' ? 0
-            : matchAnswer === 'yes' && matchPercent.trim() ? parseFloat(matchPercent)
-            : null,
+        const res = await api.updateFinancialProfile({
+          ...matchUpdates(match),
+          workplaceContributionPercent: contributionTooHigh ? null : contributionPct,
           riskTolerance,
           retirementAge: retirementAge ? parseInt(retirementAge) : 65,
         });
+        if (res.financialProfile) {
+          setStoredMatch(res.financialProfile);
+          setMatch(matchDraftFrom(res.financialProfile));
+        }
+        return res.matchRead === true;
       } else if (step === 2) {
         await api.updateFinancialProfile({
           employmentType,
@@ -615,18 +655,29 @@ export function Onboarding() {
     } catch (err) {
       console.error('Failed to save onboarding step:', err);
     }
-  }, [userId, step, updateTenant, name, dob, filingStatus, stateOfResidence, annualIncome, matchAnswer, matchPercent, riskTolerance, retirementAge, employmentType, dependentCount, hdhp, pslf]);
+    return false;
+  }, [userId, step, updateTenant, name, dob, filingStatus, stateOfResidence, annualIncome, match, contributionPct, contributionTooHigh, riskTolerance, retirementAge, employmentType, dependentCount, hdhp, pslf]);
 
   const goNext = useCallback(async () => {
     setSaving(true);
-    await saveStep();
+    const matchRead = await saveStep();
     setSaving(false);
+    // What was read shows under the words, scrolled into view below the sticky
+    // header (Next sits at the bottom of a long step). The next Next moves on.
+    if (matchRead) {
+      window.setTimeout(() => {
+        const line = document.getElementById(`${matchTextId}-desc`);
+        line?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        line?.focus({ preventScroll: true });
+      }, 60);
+      return;
+    }
     const nextStep = Math.min(step + 1, totalSteps - 1);
     const nextStage = STEP_TO_STAGE[nextStep] ?? null;
     await api.updateOnboardingStage(nextStage).catch(() => {});
     setDirection(1);
     setStep(nextStep);
-  }, [step, saveStep]);
+  }, [step, saveStep, matchTextId]);
 
   // Into the app with onboarding unfinished. The stage already points at this
   // screen, and the home card and sidebar bring the user back to it.
@@ -723,24 +774,112 @@ export function Onboarding() {
         return (
           <Stagger className="flex flex-col gap-[22px]">
             <Rise>
-              <ChoiceField label="Does your employer add money when you save for retirement?">
-                <PillChips options={TRI_OPTIONS} value={matchAnswer} onChange={setMatchAnswer} />
+              <ChoiceField label="Do you have a workplace retirement plan?">
+                <PillChips options={PLAN_OPTIONS} value={match.plan} onChange={(plan) => editMatch({ plan })} />
               </ChoiceField>
-              {matchAnswer === 'yes' && (
-                <motion.div className="mt-3 space-y-1.5"
+              {hasWorkplacePlan && (
+                <motion.div className="mt-4 space-y-1.5"
                   initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, ease: EASE }}>
-                  <Label htmlFor={matchPercentId}>How much of your pay do they add?</Label>
-                  <div className="relative max-w-[180px]">
-                    <Input id={matchPercentId} type="text" inputMode="decimal"
-                      aria-describedby={`${matchPercentId}-desc`}
-                      value={matchPercent}
-                      onChange={(e) => setMatchPercent(e.target.value.replace(/[^0-9.]/g, ''))}
-                      placeholder="3" className={cn(VALUE_INPUT, 'pr-9 ui-tnum')} />
+                  <Label htmlFor={matchTextId}>How does your employer match?</Label>
+                  {/* Grows with the words (up to about 6 lines), in body type: a sentence, not a figure. */}
+                  <Textarea id={matchTextId} rows={2} maxLength={MATCH_TEXT_MAX}
+                    aria-describedby={matchView.line || match.text.trim() === '' ? `${matchTextId}-desc` : undefined}
+                    value={match.text}
+                    onChange={(e) => editMatch({ text: e.target.value })}
+                    placeholder={MATCH_TEXT_PLACEHOLDER}
+                    className="min-h-[4.75rem] max-h-[12rem] resize-none text-[16px] font-medium leading-relaxed [field-sizing:content] placeholder:font-normal" />
+                  {matchView.line ? (
+                    <p id={`${matchTextId}-desc`} tabIndex={-1} className="scroll-mt-24 text-[13px] leading-[1.5] text-content-secondary outline-none" aria-live="polite">
+                      {matchView.line}
+                      {matchView.canEdit && (
+                        <>
+                          {' '}
+                          <button type="button"
+                            onClick={() => {
+                              editMatch({ editing: true });
+                              // Edit leaves the page, so focus goes to the first number it opens.
+                              window.setTimeout(() => document.querySelector<HTMLElement>(`#${CSS.escape(matchRateId)} button`)?.focus(), 30);
+                            }}
+                            aria-label="Edit employer match"
+                            className="ui-focus relative rounded-ui-sm font-semibold text-[rgb(var(--ui-brand-ink))] underline-offset-2 hover:underline before:absolute before:-inset-x-2 before:-inset-y-3 before:content-['']">
+                            Edit
+                          </button>
+                        </>
+                      )}
+                    </p>
+                  ) : match.text.trim() === '' ? (
+                    <p id={`${matchTextId}-desc`} className="text-[12px] text-content-muted">
+                      Leave this blank if you do not know it.
+                    </p>
+                  ) : null}
+                </motion.div>
+              )}
+              {hasWorkplacePlan && matchView.askRate && (
+                <div className="mt-4">
+                  <ChoiceField label={ASK_RATE} hint={matchError.rate ? <span className="font-medium text-negative">{matchError.rate}</span> : undefined}>
+                    <div id={matchRateId} className="flex flex-wrap items-center gap-2">
+                      <PillChips options={MATCH_RATE_OPTIONS} value={rateChoice(match) as RateChoice} onChange={(c) => editMatch(pickRate(match, c))} />
+                      {rateChoice(match) === 'other' && (
+                        <div className="relative w-[120px]">
+                          <Input type="text" inputMode="decimal" aria-label="Match rate, percent"
+                            value={match.rate} invalid={!!matchError.rate}
+                            onChange={(e) => editMatch({ rate: e.target.value.replace(/[^0-9.]/g, ''), numbersTouched: true })}
+                            placeholder="25" className={cn(VALUE_INPUT, 'pr-9 ui-tnum')} />
+                          <span className={cn('pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-content-faint', VALUE_TEXT)}>%</span>
+                        </div>
+                      )}
+                    </div>
+                  </ChoiceField>
+                </div>
+              )}
+              {hasWorkplacePlan && matchView.askLimit && (
+                <div className="mt-4 space-y-1.5">
+                  <Label htmlFor={matchLimitId}>{ASK_LIMIT}</Label>
+                  <div className="relative w-[140px] sm:w-[180px]">
+                    <Input id={matchLimitId} type="text" inputMode="decimal"
+                      aria-describedby={matchError.limit ? `${matchLimitId}-desc` : undefined}
+                      value={match.limit} invalid={!!matchError.limit}
+                      onChange={(e) => editMatch({ limit: e.target.value.replace(/[^0-9.]/g, ''), numbersTouched: true })}
+                      placeholder="6" className={cn(VALUE_INPUT, 'pr-9 ui-tnum')} />
                     <span className={cn('pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-content-faint', VALUE_TEXT)}>%</span>
                   </div>
-                  <p id={`${matchPercentId}-desc`} className="text-[12px] text-content-muted">
-                    Leave this blank if you do not know it.
-                  </p>
+                  {matchError.limit && (
+                    <p id={`${matchLimitId}-desc`} className="text-[12px] font-medium text-negative">{matchError.limit}</p>
+                  )}
+                </div>
+              )}
+              {hasWorkplacePlan && (
+                <motion.div className="mt-4 space-y-1.5"
+                  initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, ease: EASE }}>
+                  <Label htmlFor={contributionId}>How much of your pay do you put in?</Label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative w-[140px] sm:w-[180px]">
+                      {contributionUnit === 'usd' ? (
+                        <MoneyInput id={contributionId} type="text" inputMode="numeric"
+                          aria-describedby={contributionHint ? `${contributionId}-desc` : undefined}
+                          value={contribution ? Number(contribution).toLocaleString('en-US') : ''}
+                          onChange={(e) => setContribution(e.target.value.replace(/[^0-9]/g, '').slice(0, 7))}
+                          placeholder="500" invalid={contributionTooHigh} className={cn(VALUE_INPUT, 'pl-[34px] ui-tnum')}
+                          leadingIcon={<span className={cn(VALUE_TEXT, 'text-content-faint')}>$</span>} />
+                      ) : (
+                        <>
+                          <Input id={contributionId} type="text" inputMode="decimal"
+                            aria-describedby={contributionHint ? `${contributionId}-desc` : undefined}
+                            value={contribution}
+                            onChange={(e) => setContribution(e.target.value.replace(/[^0-9.]/g, ''))}
+                            placeholder="6" invalid={contributionTooHigh} className={cn(VALUE_INPUT, 'pr-9 ui-tnum')} />
+                          <span className={cn('pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-content-faint', VALUE_TEXT)}>%</span>
+                        </>
+                      )}
+                    </div>
+                    <SegmentedControl size="sm" stretch={false} aria-label="Answer as"
+                      value={contributionUnit}
+                      onChange={(unit) => { setContributionUnit(unit); setContribution(''); }}
+                      options={[{ value: 'pct', label: '% of pay' }, { value: 'usd', label: '$ a month' }]} />
+                  </div>
+                  {contributionHint && (
+                    <p id={`${contributionId}-desc`} className={cn('text-[12px]', contributionTooHigh ? 'font-medium text-negative' : 'text-content-muted')}>{contributionHint}</p>
+                  )}
                 </motion.div>
               )}
             </Rise>

@@ -4,9 +4,8 @@ import { useLocation } from 'wouter';
 import { motion, AnimatePresence, useTransform, animate, type MotionValue, type PanInfo } from 'framer-motion';
 import {
   X, ChevronDown, ChevronUp, Zap, Layers,
-  TrendingUp, PieChart, CreditCard, AlertCircle, Receipt, ArrowLeftRight,
-  type LucideIcon,
-} from 'lucide-react';
+  TrendingUp, PieChart, CreditCard, AlertCircle, Receipt, ArrowLeftRight, ClipboardList,
+  type LucideIcon, Sparkles } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { PlanUsage } from './plan-usage';
 import { OnboardingProgress } from './onboarding-progress';
@@ -44,7 +43,9 @@ const NAV_SECTIONS: NavSection[] = [
     section: 'Financial insights',
     items: [
       { label: 'Actions',         icon: Zap,    path: '/insights' },
+      { label: 'Suggestions',     icon: Sparkles, path: '/suggestions' },
       { label: 'Financial journey', icon: Layers, path: '/financial-level' },
+      { label: 'Financial scenarios', icon: ClipboardList, path: '/scenarios', match: ['/plans', '/financial-plans'] },
     ],
   },
   {
@@ -68,7 +69,9 @@ const NAV_SECTIONS: NavSection[] = [
 const itemPaths = (item: NavItem) => [item.path, ...(item.match ?? [])];
 
 /** Every nav destination, so `isActive` can let the deepest match win. */
-const NAV_PATHS = NAV_SECTIONS.flatMap((s) => s.items.flatMap(itemPaths));
+// Plus a goal page's path: Goals is a tab-bar page, not in this drawer, and
+// without it a goal page (/plans/savings/:id) would light Financial scenarios.
+const NAV_PATHS = [...NAV_SECTIONS.flatMap((s) => s.items.flatMap(itemPaths)), '/plans/savings'];
 
 interface MobileNavProps {
   isOpen: boolean;

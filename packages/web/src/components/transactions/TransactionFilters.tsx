@@ -40,6 +40,8 @@ export interface TxnFilters {
   recurring: TriState;
   /** Added by the bank (Plaid) or by you. */
   source: 'any' | 'bank' | 'manual';
+  /** Only rows with a pending plan writer suggestion. */
+  hasSuggestion: 'any' | 'only';
 }
 
 export const EMPTY_FILTERS: TxnFilters = {
@@ -59,6 +61,7 @@ export const EMPTY_FILTERS: TxnFilters = {
   excluded: 'any',
   recurring: 'any',
   source: 'any',
+  hasSuggestion: 'any',
 };
 
 /** The kind control's labels, the same words as the app and Spending. */
@@ -76,7 +79,7 @@ export const STATUS_FIELDS = [
   { key: 'recurring', label: 'Recurring', only: 'Recurring only', hide: 'Hide recurring' },
 ] as const;
 
-type StatusKey = 'pending' | 'excluded' | 'recurring' | 'source';
+type StatusKey = 'pending' | 'excluded' | 'recurring' | 'source' | 'hasSuggestion';
 
 /** Each status filter that is set, as its chip reads ("Pending only", "Added by you"). */
 export function statusChipLabels(f: TxnFilters): Array<{ key: StatusKey; label: string }> {
@@ -86,11 +89,12 @@ export function statusChipLabels(f: TxnFilters): Array<{ key: StatusKey; label: 
     if (v !== 'any') out.push({ key: s.key, label: v === 'only' ? s.only : s.hide });
   }
   if (f.source !== 'any') out.push({ key: 'source', label: f.source === 'bank' ? 'Added by bank' : 'Added by you' });
+  if (f.hasSuggestion === 'only') out.push({ key: 'hasSuggestion', label: 'Has suggestion' });
   return out;
 }
 
 const statusSet = (f: TxnFilters) =>
-  f.pending !== 'any' || f.excluded !== 'any' || f.recurring !== 'any' || f.source !== 'any';
+  f.pending !== 'any' || f.excluded !== 'any' || f.recurring !== 'any' || f.source !== 'any' || f.hasSuggestion !== 'any';
 
 // ---------------------------------------------------------------------------
 // filtersToQuery — converts UI filter state to TxnQueryBody['filters'].
@@ -185,6 +189,7 @@ export function filtersToQuery(f: TxnFilters, now: Date = new Date()): TxnQueryB
   if (f.kind !== 'all') result.kind = f.kind;
   for (const s of STATUS_FIELDS) if (f[s.key] !== 'any') result[s.key] = f[s.key] === 'only';
   if (f.source !== 'any') result.source = f.source;
+  if (f.hasSuggestion === 'only') result.hasSuggestion = true;
 
   return result;
 }
@@ -242,6 +247,7 @@ export function filtersFromQuery(queryString: string): TxnFilters {
   }
   const source = params.get('source');
   if (source === 'bank' || source === 'manual') filters.source = source;
+  if (params.get('hasSuggestion') === 'true') filters.hasSuggestion = 'only';
 
   const amountOp = params.get('amountOp');
   if (amountOp === 'atLeast' || amountOp === 'atMost' || amountOp === 'between') {
@@ -289,6 +295,7 @@ export function filtersToSearchParams(f: TxnFilters): string {
   if (f.kind !== 'all') parts.push(`kind=${f.kind}`);
   for (const s of STATUS_FIELDS) if (f[s.key] !== 'any') parts.push(`${s.key}=${f[s.key]}`);
   if (f.source !== 'any') parts.push(`source=${f.source}`);
+  if (f.hasSuggestion === 'only') parts.push('hasSuggestion=true');
   if (f.amountOp !== 'any') {
     parts.push(`amountOp=${f.amountOp}`);
     if (f.amountMin && f.amountOp !== 'atMost') parts.push(`amountMin=${encodeURIComponent(f.amountMin)}`);

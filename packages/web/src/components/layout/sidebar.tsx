@@ -4,8 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Zap, Layers, TrendingUp, PieChart, Wallet,
   CreditCard, AlertCircle, Receipt, Target, ArrowLeftRight,
-  MessageSquare, ChevronUp, ChevronDown, type LucideIcon,
-} from 'lucide-react';
+  MessageSquare, ChevronUp, ChevronDown, ClipboardList, type LucideIcon, Sparkles } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAuth } from '../../lib/auth';
 import { useChatStore } from '../../lib/chat-store';
@@ -42,7 +41,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { id: 'home',  label: 'Home',    icon: LayoutDashboard, path: '/' },
       { id: 'accounts', label: 'Accounts', icon: Wallet,        path: '/accounts' },
-      { id: 'goals', label: 'Goals',   icon: Target,          path: '/goals' },
+      { id: 'goals', label: 'Goals',   icon: Target,          path: '/goals', match: ['/plans/savings'] },
       // Chat's path only marks it active on the full-screen /chat route —
       // clicking opens the chat panel instead of navigating.
       { id: 'chat',  label: 'Chat', icon: MessageSquare,   path: '/chat' },
@@ -52,7 +51,9 @@ const NAV_SECTIONS: NavSection[] = [
     label: 'Financial insights',
     items: [
       { id: 'actions',         label: 'Actions',         icon: Zap,    path: '/insights' },
+      { id: 'suggestions',     label: 'Suggestions',     icon: Sparkles, path: '/suggestions' },
       { id: 'financial-level', label: 'Financial journey', icon: Layers, path: '/financial-level' },
+      { id: 'scenarios',       label: 'Financial scenarios', icon: ClipboardList, path: '/scenarios', match: ['/plans', '/financial-plans'] },
     ],
   },
   {

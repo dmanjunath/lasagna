@@ -9,7 +9,7 @@ const routeCategories: Record<string, string> = {
   '/retirement': 'Retirement',
   '/financial-level': 'Financial Journey',
   '/probability': 'Retirement',
-  '/plans': 'Plans',
+  '/scenarios': 'Scenarios',
   '/profile': 'Profile',
 };
 

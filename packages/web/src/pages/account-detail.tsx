@@ -20,6 +20,8 @@ import { AccountLinkPicker, type AccountPickerOption } from '../components/commo
 import { AccountTypeMenu } from '../components/accounts/AccountTypeMenu';
 import { ACCOUNT_TYPE_CATALOG, accountTypeLabel, canonicalSubtype, type AccountCategory } from '../lib/account-types';
 import { TransactionList } from '../components/transactions/TransactionList';
+import { AccountSuggestionPanel } from '../components/suggestions/AccountSuggestionMode';
+import { useSuggestionDecisions } from '../hooks/useSuggestions';
 import { HeaderAction, HeaderTextAction } from '../components/layout/app-header';
 import { useMobileHeader } from '../lib/mobile-header';
 
@@ -295,6 +297,8 @@ export function AccountDetail() {
   useEffect(() => {
     load();
   }, [load]);
+  // A Yes, No or Undo on this account (here or on any page) changes what it shows.
+  useSuggestionDecisions(() => { void load(); setTxRefresh((k) => k + 1); });
 
   const handleSync = async () => {
     setActionPending(true);
@@ -516,6 +520,9 @@ export function AccountDetail() {
     facts.push({ label: 'Mortgage', value: titleCase(linkedDebts[0].name) });
     facts.push({ label: 'Equity', value: fmtUsd(equity) });
   }
+  // The rent a rental brings in, so a rent suggestion's link lands on the figure it changes.
+  const rentVal = metaNum(meta.monthlyRent);
+  if (isPropertyAcct && rentVal != null && rentVal > 0) facts.push({ label: 'Rent', value: `${fmtUsd(rentVal)} a month` });
 
   const save = async () => {
     if (crossesBucket) {
@@ -1105,6 +1112,8 @@ export function AccountDetail() {
           Balances and transactions stop updating until you reconnect.
         </Alert>
       )}
+
+      <AccountSuggestionPanel accountId={acct.id} />
 
       {/* ── Balance hero — the interactive value-history chart + key facts. ── */}
       <section className="relative mt-6 overflow-hidden rounded-ui-xl border border-line bg-panel shadow-ui-sm px-3.5 py-4 sm:p-6">

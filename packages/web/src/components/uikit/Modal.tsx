@@ -15,6 +15,18 @@ import { Button } from './Button';
  * `variant="center"` is a classic centered dialog and `variant="sheet"` slides
  * in from the right. Escape and overlay-click close it; body scroll is locked.
  */
+/**
+ * Which focusable gets focus on open, by index. The header's own controls come
+ * first (Back when present, then Close). By default focus lands on the first
+ * control after them, in the content, and on touch on the header's first
+ * control. `initialFocus="close"` always takes Close: for a dialog whose first
+ * content control is an answer (a suggestion's Yes) that Enter must not press.
+ */
+export function initialFocusIndex({ coarse, hasBack, initialFocus }: { coarse: boolean; hasBack: boolean; initialFocus?: 'content' | 'close' }): number {
+  if (initialFocus === 'close') return hasBack ? 1 : 0;
+  return coarse ? 0 : hasBack ? 2 : 1;
+}
+
 export function Modal({
   open,
   onClose,
@@ -26,6 +38,7 @@ export function Modal({
   variant = 'center',
   stableTop = false,
   stableTopOnPhone = false,
+  initialFocus = 'content',
 }: {
   open: boolean;
   onClose: () => void;
@@ -54,6 +67,8 @@ export function Modal({
    * footer. Pass it only while the step on screen is the one that grows.
    */
   stableTopOnPhone?: boolean;
+  /** Where focus goes on open (see initialFocusIndex). */
+  initialFocus?: 'content' | 'close';
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -121,7 +136,7 @@ export function Modal({
     if (!open || !panelRef.current || panelRef.current.contains(document.activeElement)) return;
     const els = focusables();
     const coarse = window.matchMedia('(pointer: coarse)').matches;
-    (coarse ? els[0] : (els[hasBack ? 2 : 1] ?? els[0]))?.focus();
+    (els[initialFocusIndex({ coarse, hasBack, initialFocus })] ?? els[0])?.focus();
   }, [open, stepKey, hasBack]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!open || typeof document === 'undefined') return null;
