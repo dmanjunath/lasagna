@@ -245,6 +245,44 @@ pnpm lint            # lint
 pnpm --filter @lasagna/core test   # unit tests
 ```
 
+### Yearly rules refresh
+
+Contribution limits, Roth IRA income limits and tax figures change each year.
+They live in one version-controlled file, `packages/core/src/rules/financial-rules.json`,
+described by `financial-rules.schema.json` beside it. A change to a figure is a
+change to that file, reviewed in a PR like any other. The file is grouped by
+year, then rule id (`years["2026"]["401k.elective_deferral"]`), with timeless
+planning rules under `planning` and each rule naming a key under `sources`.
+
+The refresh is a GitHub Actions workflow in this repo,
+`.github/workflows/rules-refresh.yml`. It runs on the 1st of each month from
+February to October and daily from November to January, when the IRS publishes
+next year's figures. Each run reads the IRS newsroom releases and the SSA wage
+base page for the year, has a model read the figures, and checks each rule
+against its latest earlier year (same shape, within 25%, tables in order).
+Rules that pass are added under the new year. Earlier years are never edited.
+When the file changed, the workflow opens a PR here with a summary of every
+rule: added, changed, unchanged, failed (with the problems) or not published
+yet, each with its source. Nothing reaches the app until that PR is merged. The
+HSA limits are published only in a PDF, so they are added by hand.
+
+The workflow pushes its branch and opens the PR with the built-in GitHub token.
+To set it up:
+
+1. Add one repository secret, `OPENROUTER_API_KEY`: the OpenRouter key the figures are read with.
+2. Turn on "Allow GitHub Actions to create and approve pull requests" in Settings > Actions > General.
+3. Push the workflow file yourself. The local `gh` token lacks the `workflow` scope, so a push from a tool using it is refused.
+
+A PR opened with the built-in token does not run CI. Rerun the Tests workflow
+by hand, or push an empty commit to the PR branch, before merging.
+
+No Cloud Scheduler job and no database are involved.
+
+Locally, `pnpm -F @lasagna/api rules:refresh [--year 2027] [--extractor claude-cli|openrouter] [--dry-run] [--summary-out summary.md]`
+runs the same refresh and edits the file in your working tree. The year defaults
+to next year and the extractor to your Claude Code CLI. `--dry-run` prints the
+summary and writes nothing.
+
 ---
 
 ## Contributing

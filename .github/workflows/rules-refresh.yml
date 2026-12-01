@@ -1,0 +1,137 @@
+# Refreshes the financial rules file for a tax year and opens a PR in this repo.
+#
+# Runs `pnpm -F @lasagna/api rules:refresh` (packages/api/src/lib/rules-refresh.ts)
+# against main. It reads the year's IRS and SSA pages, has a model read the
+# figures off them, checks each against its latest earlier year, and writes the
+# rules that pass under years["<year>"] in
+# packages/core/src/rules/financial-rules.json. It needs no database. When the
+# file changed it opens a PR with the run's summary as the body, so a person
+# reviews every figure before it ships.
+#
+# Monthly from February to October, daily from November to January (when the
+# IRS publishes next year's figures). A run that finds nothing new opens no PR,
+# and a run whose file matches an open refresh PR for the same year opens no
+# second one. Safe to repeat.
+#
+# It pushes the branch and opens the PR with the built-in github.token. Two
+# things follow from that:
+#   - The repository setting "Allow GitHub Actions to create and approve pull
+#     requests" (Settings > Actions > General) must be on.
+#   - A PR opened with github.token does not trigger other workflows, so CI
+#     (test.yml) does not run on it. Rerun CI by hand, or push an empty
+#     commit to the branch, before merging.
+#
+# Secrets (repository secrets):
+#   OPENROUTER_API_KEY  the model the figures are read with.
+name: Rules refresh
+
+on:
+  schedule:
+    - cron: "0 14 1 2-10 *" # the 1st of each month, February to October
+    - cron: "0 14 * 11,12,1 *" # daily, November to January
+  workflow_dispatch:
+    inputs:
+      year:
+        description: "Tax year to refresh. Blank uses next year."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  RULES_FILE: packages/core/src/rules/financial-rules.json
+
+concurrency:
+  group: rules-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve year
+        id: year
+        env:
+          INPUT_YEAR: ${{ inputs.year }}
+        run: |
+          YEAR="$INPUT_YEAR"
+          [ -n "$YEAR" ] || YEAR=$(( $(date -u +%Y) + 1 ))
+          case "$YEAR" in 20[0-9][0-9]) ;; *) echo "year must be four digits, got $YEAR" >&2; exit 1 ;; esac
+          echo "year=$YEAR" >> "$GITHUB_OUTPUT"
+          echo "branch=rules-refresh/$YEAR-$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          echo "Refreshing $YEAR"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Refresh the rules file
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          YEAR: ${{ steps.year.outputs.year }}
+        run: |
+          pnpm -F @lasagna/api rules:refresh \
+            --year "$YEAR" \
+            --extractor openrouter \
+            --summary-out "$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open a PR when the file changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          YEAR: ${{ steps.year.outputs.year }}
+          BRANCH: ${{ steps.year.outputs.branch }}
+        run: |
+          if git diff --quiet -- "$RULES_FILE"; then
+            echo "financial-rules.json is unchanged. No PR."
+            exit 0
+          fi
+
+          # An open refresh PR for this year that already proposes this exact
+          # file: nothing new to say, so no second PR.
+          OPEN=$(gh pr list -R "$GITHUB_REPOSITORY" --state open --json number,headRefName \
+            --jq "[.[] | select(.headRefName | startswith(\"rules-refresh/$YEAR-\"))] | .[] | \"\(.number) \(.headRefName)\"")
+          while read -r NUM HEAD; do
+            [ -n "$NUM" ] || continue
+            git fetch --quiet origin "$HEAD"
+            if git diff --quiet FETCH_HEAD -- "$RULES_FILE"; then
+              echo "PR #$NUM ($HEAD) already proposes this file. No PR."
+              exit 0
+            fi
+          done <<< "$OPEN"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add "$RULES_FILE"
+          git commit -m "chore(rules): refresh financial rules for $YEAR"
+          # A second run on the same day replaces that day's branch.
+          git push --force origin "$BRANCH"
+
+          EXISTING=$(gh pr list -R "$GITHUB_REPOSITORY" --state open --head "$BRANCH" --json number --jq '.[0].number // ""')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/summary.md"
+            echo "Updated PR #$EXISTING"
+          else
+            URL=$(gh pr create -R "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+              --title "chore(rules): refresh financial rules for $YEAR" \
+              --body-file "$RUNNER_TEMP/summary.md")
+            echo "Opened $URL"
+            # Older refresh PRs for this year are superseded by this one.
+            while read -r NUM HEAD; do
+              [ -n "$NUM" ] || continue
+              [ "$HEAD" = "$BRANCH" ] && continue
+              gh pr close "$NUM" -R "$GITHUB_REPOSITORY" --delete-branch --comment "Superseded by $URL"
+            done <<< "$OPEN"
+          fi
