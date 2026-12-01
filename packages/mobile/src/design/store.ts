@@ -36,11 +36,12 @@ export function setDesign(id: string) {
   void AsyncStorage.setItem(KEY, activeId).catch(() => {});
 }
 
-/** The saved choice, read once at boot before the first screen draws. */
+/** The saved choice, read once at boot before the first screen draws. Classic
+ * is no longer offered, so a saved Classic opens in the default. */
 export async function loadDesign(): Promise<void> {
   try {
     const saved = await AsyncStorage.getItem(KEY);
-    if (saved && themes.some((t) => t.meta.id === saved)) apply(saved);
+    if (saved && saved !== "classic" && themes.some((t) => t.meta.id === saved)) apply(saved);
   } catch {
     // Keep the default.
   }

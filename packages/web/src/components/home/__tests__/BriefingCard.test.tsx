@@ -38,7 +38,8 @@ describe('BriefingCard', () => {
   it('hides the summary when both sentences are null', () => {
     const html = render({ actionSentence: null, netWorth: null });
     expect(html).toContain('Good evening, Sam');
-    expect(html).not.toContain('<p');
+    // A paragraph tag, not the mascot's <path> elements.
+    expect(html).not.toMatch(/<p[\s>]/);
   });
   it('says "unchanged" for a change under 50 cents, never "up $0" or "down $0"', () => {
     const text = words(render({ netWorth: { delta: -0.4, since: 'since yesterday' } }));

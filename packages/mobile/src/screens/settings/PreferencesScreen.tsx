@@ -1,9 +1,7 @@
 import * as Haptics from "expo-haptics";
 import { Fragment, useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { useAuth } from "@/auth/AuthProvider";
 import { SwitchRow } from "@/components/profile/SettingsParts";
-import { useDesignPicker } from "@/design";
 import { setAppearanceMode, useAppearanceMode, type AppearanceMode } from "@/lib/appearance";
 import { setAmountsHidden, useAmountsHidden } from "@/lib/hide-amounts";
 import { getPushState, pushAvailable, setPushEnabled, type PushState } from "@/lib/push";
@@ -22,14 +20,11 @@ const MODES: Array<{ value: AppearanceMode; label: string; detail?: string }> = 
 /**
  * How the app looks and behaves on this device (Settings.tsx Display and
  * Notifications): light or dark, hide amounts, push notifications (only in
- * builds that have push), and the Design picker for admins and dev builds.
+ * builds that have push).
  */
 export default function PreferencesScreen() {
-  const { user } = useAuth();
   const mode = useAppearanceMode();
   const hidden = useAmountsHidden();
-  const picker = useDesignPicker();
-  const showDesign = !!user?.isAdmin || __DEV__;
   return (
     <ScreenScroll title="Preferences">
       <View style={styles.section}>
@@ -58,27 +53,6 @@ export default function PreferencesScreen() {
 
       {pushAvailable() ? <PushSwitch /> : null}
 
-      {showDesign ? (
-        <View style={styles.section}>
-          <SectionHeader>Design</SectionHeader>
-          <Card style={styles.listCard}>
-            {picker.themes.map((d, i) => (
-              <Fragment key={d.id}>
-                {i > 0 ? <Divider /> : null}
-                <CheckRow
-                  label={d.name}
-                  checked={picker.activeId === d.id}
-                  onPress={() => {
-                    if (picker.activeId === d.id) return;
-                    Haptics.selectionAsync();
-                    picker.setDesign(d.id);
-                  }}
-                />
-              </Fragment>
-            ))}
-          </Card>
-        </View>
-      ) : null}
     </ScreenScroll>
   );
 }

@@ -21,6 +21,14 @@ describe("first-paint design script", () => {
     expect(html).toContain("__LF_DESIGNS__");
   });
 
+  it("falls back to the default design, so nothing saved (or a saved Classic) opens in it", () => {
+    expect(html).toContain("dz = __LF_DEFAULT_DESIGN__");
+  });
+
+  it("offers no Classic", () => {
+    expect(WEB_DESIGNS.map((d) => d.id)).not.toContain(CLASSIC);
+  });
+
   it("leaves the design to the native shell inside the iOS app", () => {
     const read = html.indexOf("getItem('lf-ui-design')");
     const script = html.slice(read - 400, read);

@@ -169,7 +169,9 @@ export function ActionItem({
             ) : null
           ) : (
             <View style={styles.pills}>
-              <Pill text={area.label} bg={tone.soft} fg={tone.ink} />
+              {/* Only an area with a page (the catch-all names no page to find), and only
+                  without an Open button, which names the page already. */}
+              {area.link && !destination ? <Pill text={area.label} bg={tone.soft} fg={tone.ink} /> : null}
               {row.effort ? <Pill text={EFFORT_LABEL[row.effort]} bg={d.color.surface} fg={t.contentSecondary} /> : null}
               {row.isSpendCut ? <Pill text="Spend cut" bg={d.color.surface} fg={t.contentSecondary} /> : null}
             </View>

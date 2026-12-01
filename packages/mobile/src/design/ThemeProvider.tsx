@@ -1,10 +1,10 @@
-import { parseColor, themes } from "@lasagna/design";
+import { parseColor } from "@lasagna/design";
 import { setRefreshTint } from "../../modules/refresh-tint";
 import { setWindowCanvas } from "../../modules/window-canvas";
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { useColorScheme } from "react-native";
 import { resolve, type ResolvedTheme } from "./resolve";
-import { activeTheme, designVersion, setDesign, subscribeDesign } from "./store";
+import { activeTheme, designVersion, subscribeDesign } from "./store";
 
 const Ctx = createContext<ResolvedTheme | null>(null);
 
@@ -45,8 +45,3 @@ export function useTheme(): ResolvedTheme {
   return v;
 }
 
-/** The registry and the switch, for the Design picker. */
-export function useDesignPicker() {
-  const { id } = useTheme();
-  return { themes: themes.map((t) => ({ id: t.meta.id, name: t.meta.name })), activeId: id, setDesign };
-}

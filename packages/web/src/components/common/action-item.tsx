@@ -44,7 +44,7 @@ interface ActionItemProps {
    * tag would repeat the filter chip above it once per row. The tone stays, or
    * a filtered list would repaint itself in a different set of colours.
    */
-  area?: { label?: string; tone: AreaTone };
+  area?: { label?: string; link?: string | null; tone: AreaTone };
   /**
    * The row's id, for the lifecycle's focus handover. Non-visual: it lets undo
    * put focus back on the row it just restored.
@@ -467,6 +467,18 @@ function AccordionActionItem(props: ActionItemProps) {
               <p className="max-w-[70ch] text-[13px] leading-[1.5] text-content-secondary">
                 <MaskedText text={description} />
               </p>
+              {/* The row leaves the page out in this design, so it is named here,
+                  under the description, as the app's expanded action does. Only
+                  an area with a page (the catch-all names no page to find), and
+                  only without an Open button, which names the page already. */}
+              {note && props.area?.link && !destination && (
+                <span
+                  className="mt-2 inline-flex items-center rounded-ui-sm px-2 py-0.5 text-[12.5px] font-bold leading-none"
+                  style={{ background: TONE_STYLE[props.area.tone].soft, color: TONE_STYLE[props.area.tone].ink }}
+                >
+                  {props.area.label}
+                </span>
+              )}
               {props.foundAt && (
                 <p className="mt-1.5 text-[12px] text-content-muted">{datesLine(props.foundAt, props.updatedAt)}</p>
               )}

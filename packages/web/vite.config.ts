@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
-import { themes } from "../design/src/registry";
+import { DEFAULT_THEME_ID, themes } from "../design/src/registry";
 import { designBoot, themeCss } from "../design/src/build/webCss";
 
 // The web's own look (theme.css) is the Classic design. Every other design
@@ -16,7 +16,10 @@ function lfDesigns(): Plugin {
     name: "lf-designs",
     resolveId: (id) => (id === DESIGNS_CSS ? "\0" + DESIGNS_CSS : null),
     load: (id) => (id === "\0" + DESIGNS_CSS ? webDesigns.map(themeCss).join("\n") : null),
-    transformIndexHtml: (html) => html.replace("__LF_DESIGNS__", JSON.stringify(designBoot(webDesigns))),
+    transformIndexHtml: (html) =>
+      html
+        .replace("__LF_DESIGNS__", JSON.stringify(designBoot(webDesigns)))
+        .replace("__LF_DEFAULT_DESIGN__", JSON.stringify(DEFAULT_THEME_ID)),
   };
 }
 

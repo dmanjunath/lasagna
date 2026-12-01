@@ -65,8 +65,11 @@
           var h = document.documentElement;
           if (h.getAttribute('data-shell') !== 'native') {
             var designs = __LF_DESIGNS__;
-            var dz = localStorage.getItem('lf-ui-design');
-            if (dz && Object.prototype.hasOwnProperty.call(designs, dz)) {
+            // Nothing saved, a design no longer offered (Classic), or no storage: the default.
+            var dz = null;
+            try { dz = localStorage.getItem('lf-ui-design'); } catch (e) {}
+            if (!(dz && Object.prototype.hasOwnProperty.call(designs, dz))) dz = __LF_DEFAULT_DESIGN__;
+            if (Object.prototype.hasOwnProperty.call(designs, dz)) {
               h.setAttribute('data-design', dz);
               if (designs[dz].assistant) h.setAttribute('data-assistant', designs[dz].assistant);
               var fl = document.createElement('link');

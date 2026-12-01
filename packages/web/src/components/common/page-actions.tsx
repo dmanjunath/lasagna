@@ -186,7 +186,7 @@ function FullActions({ types }: PageActionsProps) {
                 spendCut={row.isSpendCut && !allCuts}
                 title={row.title}
                 tag={(row.type ?? row.category ?? 'general').toUpperCase()}
-                area={oneArea ? { tone: area.tone } : { label: area.label, tone: area.tone }}
+                area={oneArea ? { tone: area.tone } : { label: area.label, link: area.link, tone: area.tone }}
                 description={row.description}
                 impact={row.impact ?? ''}
                 impactColor={row.impactColor}

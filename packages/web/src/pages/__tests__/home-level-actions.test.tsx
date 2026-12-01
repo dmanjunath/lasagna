@@ -132,10 +132,6 @@ describe('actions are shown whatever the path is doing', () => {
     expect(words(renderActions([]))).toContain('Generate actions');
   });
 
-  it('names the page each action belongs to, since the list is not grouped by it', () => {
-    const html = renderActions([action('t1', 'Max your HSA', { type: 'tax', category: 'tax' })]);
-    expect(words(html)).toContain('Taxes');
-  });
 });
 
 describe('home leads with what can actually be finished', () => {
