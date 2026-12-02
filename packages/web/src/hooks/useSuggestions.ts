@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { api } from '../lib/api';
 import { useToast } from '../components/uikit';
+import { useFeatureAccess } from '../lib/feature-access';
 import {
   countBySurface,
   suggestionCount,
@@ -29,7 +30,8 @@ interface State {
   busy: ReadonlySet<string>;
 }
 
-let state: State = { loaded: false, mode: 'apply-then-tell', items: [], decided: {}, busy: new Set() };
+const EMPTY: State = { loaded: false, mode: 'apply-then-tell', items: [], decided: {}, busy: new Set() };
+let state: State = EMPTY;
 const listeners = new Set<() => void>();
 const decisionListeners = new Set<() => void>();
 
@@ -103,10 +105,13 @@ function targetIds(t: DecideTarget): string[] {
 
 /** The shared list, read only (tags and pills). Needs no toast provider. */
 export function useSuggestionState() {
-  const s = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const { canSeeSuggestions } = useFeatureAccess();
+  const live = useSyncExternalStore(subscribe, snapshot, snapshot);
+  // Hidden from this user: never read, so every tag, toggle and panel stays empty.
+  const s = canSeeSuggestions ? live : EMPTY;
   // A page opening reads the list again. Rows mounting as a list scrolls (a
   // second or more later) don't each ask.
-  useEffect(() => { if (Date.now() - readAt > 2000) void refreshSuggestions(); }, []);
+  useEffect(() => { if (canSeeSuggestions && Date.now() - readAt > 2000) void refreshSuggestions(); }, [canSeeSuggestions]);
   return {
     loaded: s.loaded,
     mode: s.mode,

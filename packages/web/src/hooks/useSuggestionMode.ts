@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer } from 'react';
 import { useLocation, useSearch } from 'wouter';
+import { useFeatureAccess } from '../lib/feature-access';
 
 /**
  * Suggestion mode for the page on screen. It starts from the URL
@@ -14,6 +15,7 @@ let store = { path: '', on: false };
 const listeners = new Set<() => void>();
 
 export function useSuggestionMode(): { on: boolean; set: (on: boolean) => void } {
+  const { canSeeSuggestions } = useFeatureAccess();
   const [location, navigate] = useLocation();
   const params = new URLSearchParams(useSearch());
   const urlOn = params.get('suggest') === '1';
@@ -25,6 +27,7 @@ export function useSuggestionMode(): { on: boolean; set: (on: boolean) => void }
   }, []);
   if (store.path !== location || (urlOn && !store.on)) store = { path: location, on: urlOn };
   const set = useCallback((next: boolean) => {
+    if (!canSeeSuggestions) return;
     store = { path: location, on: next };
     for (const l of listeners) l();
     const p = new URLSearchParams(window.location.search);
@@ -32,6 +35,6 @@ export function useSuggestionMode(): { on: boolean; set: (on: boolean) => void }
     else p.delete('suggest');
     const q = p.toString();
     navigate(q ? `${location}?${q}` : location, { replace: true });
-  }, [location, navigate]);
-  return { on: store.on || filterOn, set };
+  }, [location, navigate, canSeeSuggestions]);
+  return { on: canSeeSuggestions && (store.on || filterOn), set };
 }

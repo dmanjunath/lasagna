@@ -7,6 +7,7 @@ import {
   MessageSquare, ChevronUp, ChevronDown, ClipboardList, type LucideIcon, Sparkles } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAuth } from '../../lib/auth';
+import { useFeatureAccess, type FeatureAccess } from '../../lib/feature-access';
 import { useChatStore } from '../../lib/chat-store';
 import { AmountsHiddenLabel, PrivacyToggle } from '../uikit/PrivacyToggle';
 import { BrandMark, BrandWordmark } from '../common/BrandMark';
@@ -22,6 +23,8 @@ interface NavItem {
   /** Extra routes this entry owns, so it stays lit on them. */
   match?: string[];
   adminOnly?: boolean;
+  /** Shown only to who lib/feature-access lets see it. */
+  feature?: keyof FeatureAccess;
 }
 
 interface NavSection {
@@ -51,9 +54,9 @@ const NAV_SECTIONS: NavSection[] = [
     label: 'Financial insights',
     items: [
       { id: 'actions',         label: 'Actions',         icon: Zap,    path: '/insights' },
-      { id: 'suggestions',     label: 'Suggestions',     icon: Sparkles, path: '/suggestions' },
+      { id: 'suggestions',     label: 'Suggestions',     icon: Sparkles, path: '/suggestions', feature: 'canSeeSuggestions' },
       { id: 'financial-level', label: 'Financial journey', icon: Layers, path: '/financial-level' },
-      { id: 'scenarios',       label: 'Financial scenarios', icon: ClipboardList, path: '/scenarios', match: ['/plans', '/financial-plans'] },
+      { id: 'scenarios',       label: 'Financial scenarios', icon: ClipboardList, path: '/scenarios', match: ['/plans', '/financial-plans'], feature: 'canSeeScenarios' },
     ],
   },
   {
@@ -95,6 +98,7 @@ interface SidebarProps {
 export function Sidebar({ className }: SidebarProps) {
   const [location, navigate] = useLocation();
   const { tenant, logout, user } = useAuth();
+  const access = useFeatureAccess();
   const { openChat } = useChatStore();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -320,7 +324,7 @@ export function Sidebar({ className }: SidebarProps) {
                     style={{ overflow: 'hidden' }}
                   >
                     <div className="ml-4 pl-2 border-l border-line flex flex-col gap-0.5 pb-0.5">
-                      {items.filter((entry) => !entry.adminOnly || user?.isAdmin).map((entry) => (
+                      {items.filter((entry) => (!entry.adminOnly || user?.isAdmin) && (!entry.feature || access[entry.feature])).map((entry) => (
                         <NavButton
                           key={entry.id}
                           active={isActive(entry)}

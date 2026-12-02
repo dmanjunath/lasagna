@@ -3,6 +3,7 @@ import { niceTicks } from '../components/ds/TrendChart';
 import { useLocation } from 'wouter';
 import { api, type SimResult, type RetirementSimOverrides, type RetirementSimInputs, type RetirementInputCheck, type BacktestSummary } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { useFeatureAccess } from '../lib/feature-access';
 import { OptionMenu } from '../components/common/OptionMenu';
 import { DEFAULT_RETIREMENT_HREF } from '../lib/scenarios';
 import { useChatStore } from '../lib/chat-store';
@@ -1360,6 +1361,7 @@ export function RetirementV2() {
   // on the page waits on it, so a slow or failed fetch can never hold up the
   // verdict band or the Monte Carlo.
   const [hasDefault, setHasDefault] = useState(false);
+  const { canSeeScenarios } = useFeatureAccess();
 
   // Prefilled data (with spec fallbacks)
   const [currentAge, setCurrentAge] = useState(40);
@@ -1664,6 +1666,7 @@ export function RetirementV2() {
   }, [loading, hasAccounts, syncPin]);
 
   useEffect(() => {
+    if (!canSeeScenarios) return;
     let cancelled = false;
     api
       .getSystemPlan()
@@ -1676,7 +1679,7 @@ export function RetirementV2() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [canSeeScenarios]);
 
   // SS benefit tracks the claim-age estimate until the user overrides it. At
   // the server's claim age it is the server's own estimate.

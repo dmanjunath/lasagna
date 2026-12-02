@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { useTheme as useDesign } from "@/design";
 import { maskCurrencyInText } from "@/lib/hide-amounts";
 import { isOpen, rowSuggestionOf } from "@/lib/suggestions";
+import { useFeatureAccess } from "@/lib/feature-access";
 import { themedStyles, type, useTheme, weight } from "@/theme";
 import { Button } from "@/ui/Button";
 import { useBusy, useDecide, useOutcomes } from "./useSuggestions";
@@ -25,7 +26,7 @@ export function SuggestionPanel({ suggestion, onApproved }: { suggestion: PanelS
 
 /** The panel for a row that carries its suggestion (a transaction). */
 export function RowSuggestionPanel({ row, onApproved }: { row: unknown; onApproved?: () => void }) {
-  const s = rowSuggestionOf(row);
+  const s = useFeatureAccess().canSeeSuggestions ? rowSuggestionOf(row) : null;
   const r = row as { merchantName?: string | null; name?: string };
   const subject = r.merchantName || r.name || "This transaction";
   return <SuggestionPanel suggestion={s ? { itemIds: [s.itemId], subject, label: s.label, change: s.change, done: s.done, reason: s.reason } : null} onApproved={onApproved} />;

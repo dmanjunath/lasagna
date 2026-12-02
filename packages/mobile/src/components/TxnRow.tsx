@@ -9,6 +9,7 @@ import { icon, space, themedStyles, type, useTheme, weight } from "@/theme";
 import { CategoryMedallion } from "./CategoryMedallion";
 import { RowSuggestionTag } from "./suggestions/SuggestionTag";
 import { rowSuggestionOf } from "@/lib/suggestions";
+import { useFeatureAccess } from "@/lib/feature-access";
 import { pressScale } from "@/ui/press";
 
 // Income (amount < 0) reads positive with a leading "+", as on the web.
@@ -58,6 +59,7 @@ function TxnRowBase({
   const ink = tone.text === "secondary" ? t.contentSecondary : t.content;
   const amountText = `${income && !hidden ? "+" : ""}${formatCurrencyExact(Math.abs(amount))}`;
   const merchant = row.merchantName || row.name;
+  const suggestion = useFeatureAccess().canSeeSuggestions ? rowSuggestionOf(row) : null;
   const meta = [row.pending ? "Pending" : null, display.label, showDate ? formatStoredDay(row.date) : null, excluded ? "excluded" : null]
     .filter(Boolean)
     .join(", ");
@@ -90,7 +92,7 @@ function TxnRowBase({
       accessibilityState={selecting ? { checked: !!selected } : undefined}
       accessibilityActions={accessibilityActions}
       onAccessibilityAction={onAccessibilityAction}
-      accessibilityLabel={`${merchant}, ${amountText}, ${meta}${row.accountName && !hideAccount ? `, ${row.accountName}` : ""}${rowSuggestionOf(row) ? `, suggestion: ${rowSuggestionOf(row)!.label}` : ""}`}
+      accessibilityLabel={`${merchant}, ${amountText}, ${meta}${row.accountName && !hideAccount ? `, ${row.accountName}` : ""}${suggestion ? `, suggestion: ${suggestion.label}` : ""}`}
     >
       {selecting ? (
         <SymbolView
@@ -130,7 +132,7 @@ function TxnRowBase({
             </View>
           </>
         )}
-        <RowSuggestionTag suggestion={rowSuggestionOf(row)} />
+        <RowSuggestionTag suggestion={suggestion} />
       </View>
       {/* No chevron: a tap opens a sheet over the list, not a pushed screen. */}
     </Pressable>

@@ -17,6 +17,7 @@ import { ToastProvider, TooltipProvider } from './components/uikit';
 import { useAmountsHidden } from './lib/hide-amounts';
 import { ScenarioWatcher } from './lib/scenario-watcher';
 import { scenarioRedirect } from './lib/scenarios';
+import { featureAccess } from './lib/feature-access';
 
 // Shell pulls framer-motion + mobile/desktop chat panels. Lazy so the initial
 // bundle stays small for first paint; its Suspense falls back to BootCover,
@@ -85,9 +86,14 @@ function ReportRedirect() {
   return <Redirect to={scenarioRedirect(location, '') ?? '/scenarios'} replace />;
 }
 
+// Where a gated page sends someone it is hidden from (lib/feature-access).
+const ToRetirement = () => <Redirect to="/retirement" replace />;
+const ToActions = () => <Redirect to="/insights" replace />;
+
 function AppRoutes() {
   const { user, loading } = useAuth();
   const [location, navigate] = useLocation();
+  const access = featureAccess(user);
 
   // Money is masked inside plain module-level formatters, which React cannot
   // see. This single subscription is what repaints the app when the privacy
@@ -228,8 +234,8 @@ function AppRoutes() {
                         legacy plan pages ran their own projection and
                         contradicted /retirement, so their routes still go
                         there. */}
-                    <Route path="/scenarios" component={ScenariosPage} />
-                    <Route path="/scenarios/:id" component={ScenarioDetailPage} />
+                    <Route path="/scenarios" component={access.canSeeScenarios ? ScenariosPage : ToRetirement} />
+                    <Route path="/scenarios/:id" component={access.canSeeScenarios ? ScenarioDetailPage : ToRetirement} />
                     <Route path="/plans"><Redirect to="/scenarios" replace /></Route>
                     <Route path="/plans/new"><Redirect to="/retirement" /></Route>
                     <Route path="/plans/retirement"><Redirect to="/retirement" /></Route>
@@ -239,7 +245,7 @@ function AppRoutes() {
                     <Route path="/financial-plans/:id" component={ReportRedirect} />
                     <Route path="/financial-level" component={FinancialLevel} />
                     <Route path="/insights" component={Insights} />
-                    <Route path="/suggestions" component={SuggestionsPage} />
+                    <Route path="/suggestions" component={access.canSeeSuggestions ? SuggestionsPage : ToActions} />
                     <Route path="/retirement" component={RetirementRoute} />
                     <Route path="/retirement-v2"><Redirect to="/retirement" /></Route>
                     <Route path="/probability"><Redirect to="/retirement" /></Route>

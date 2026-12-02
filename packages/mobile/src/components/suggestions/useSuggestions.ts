@@ -5,16 +5,20 @@ import { ApiError } from "@/api/client";
 import { suggestionsApi, type SuggestionItem, type SuggestionSurface } from "@/api/suggestions";
 import { approvedToast, busySnapshot, dismissedToast, itemsByEntity, modesSnapshot, outcomesSnapshot, ruleNote, setBusy, setOutcome, subscribeModes, subscribeSuggestions, undoneToast } from "@/lib/suggestions";
 import { committed, failed } from "@/ui/feedback";
+import { useFeatureAccess } from "@/lib/feature-access";
 import { showToast } from "@/ui/Toast";
 
 /** Every pending item. One query, so every page reads the same list. */
 export function useSuggestionList() {
-  return useQuery({ queryKey: ["suggestions", "list"], queryFn: () => suggestionsApi.list() });
+  // Hidden from this user (lib/feature-access): never read, so every pill, tag and panel stays empty.
+  const enabled = useFeatureAccess().canSeeSuggestions;
+  return useQuery({ queryKey: ["suggestions", "list"], queryFn: () => suggestionsApi.list(), enabled });
 }
 
 /** The counts for the pills and the Actions row. */
 export function useSuggestionSummary() {
-  return useQuery({ queryKey: ["suggestions", "summary"], queryFn: suggestionsApi.summary });
+  const enabled = useFeatureAccess().canSeeSuggestions;
+  return useQuery({ queryKey: ["suggestions", "summary"], queryFn: suggestionsApi.summary, enabled });
 }
 
 /** This phone's answers, laid over the lists until they read again. */

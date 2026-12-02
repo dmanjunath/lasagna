@@ -3,6 +3,7 @@ import { OptionMenu } from '../common/OptionMenu';
 import { useToast } from '../uikit';
 import { api } from '../../lib/api';
 import { refreshSuggestions } from '../../hooks/useSuggestions';
+import { useFeatureAccess } from '../../lib/feature-access';
 import { bodyOf, choiceOf, classChoices, type ClassChoice } from '../../lib/holding-class';
 
 /**
@@ -17,6 +18,7 @@ export function HoldingClassMenu({ ids, sets, onSaved }: {
   onSaved: () => void;
 }) {
   const toast = useToast();
+  const { canSeeSuggestions } = useFeatureAccess();
   const [value, setValue] = useState<ClassChoice>(choiceOf(sets));
   const [busy, setBusy] = useState(false);
   if (ids.length === 0) return null;
@@ -28,7 +30,7 @@ export function HoldingClassMenu({ ids, sets, onSaved }: {
       await Promise.all(ids.map((id) => api.setHoldingClass(id, bodyOf(next))));
       toast({ tone: 'positive', title: next === 'auto' ? "Asset class set back to the app's pick" : `Moved to ${next}` });
       // A pending suggestion on this position is answered by this, so the list reads again.
-      void refreshSuggestions();
+      if (canSeeSuggestions) void refreshSuggestions();
       onSaved();
     } catch {
       setValue(before);

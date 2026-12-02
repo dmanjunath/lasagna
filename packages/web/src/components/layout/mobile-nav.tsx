@@ -7,6 +7,7 @@ import {
   TrendingUp, PieChart, CreditCard, AlertCircle, Receipt, ArrowLeftRight, ClipboardList,
   type LucideIcon, Sparkles } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
+import { useFeatureAccess, type FeatureAccess } from '../../lib/feature-access';
 import { PlanUsage } from './plan-usage';
 import { OnboardingProgress } from './onboarding-progress';
 import { BrandMark, BrandWordmark } from '../common/BrandMark';
@@ -19,6 +20,8 @@ interface NavItem {
   /** Extra routes this entry owns — see the same field in sidebar.tsx. */
   match?: string[];
   adminOnly?: boolean;
+  /** Shown only to who lib/feature-access lets see it. */
+  feature?: keyof FeatureAccess;
 }
 
 interface NavSection {
@@ -43,9 +46,9 @@ const NAV_SECTIONS: NavSection[] = [
     section: 'Financial insights',
     items: [
       { label: 'Actions',         icon: Zap,    path: '/insights' },
-      { label: 'Suggestions',     icon: Sparkles, path: '/suggestions' },
+      { label: 'Suggestions',     icon: Sparkles, path: '/suggestions', feature: 'canSeeSuggestions' },
       { label: 'Financial journey', icon: Layers, path: '/financial-level' },
-      { label: 'Financial scenarios', icon: ClipboardList, path: '/scenarios', match: ['/plans', '/financial-plans'] },
+      { label: 'Financial scenarios', icon: ClipboardList, path: '/scenarios', match: ['/plans', '/financial-plans'], feature: 'canSeeScenarios' },
     ],
   },
   {
@@ -103,6 +106,7 @@ const MENU_ITEM =
 export function MobileNav({ isOpen, onClose, x, dragging = false }: MobileNavProps) {
   const [location, navigate] = useLocation();
   const { tenant, logout, user } = useAuth();
+  const access = useFeatureAccess();
 
   const width = drawerWidth();
   const panelX = useTransform(x, (v) => v - width);
@@ -308,7 +312,7 @@ export function MobileNav({ isOpen, onClose, x, dragging = false }: MobileNavPro
                     {section}
                   </div>
                   <div className="ml-4 pl-2 border-l border-line">
-                    {items.filter((e) => !e.adminOnly || user?.isAdmin).map((item) => {
+                    {items.filter((e) => (!e.adminOnly || user?.isAdmin) && (!e.feature || access[e.feature])).map((item) => {
                       const { label, icon: Icon, path } = item;
                       const active = isActive(item);
                       return (

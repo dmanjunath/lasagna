@@ -2,13 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import * as WebBrowser from "expo-web-browser";
 import { SymbolView, type SFSymbol } from "expo-symbols";
 import { Fragment, useRef, useState } from "react";
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 // Gesture Handler's, not React Native's: a swipe to close the menu that starts
 // on a row cancels the row's press, so it never opens that page.
 import { Pressable } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { authApi, billingApi } from "@/api/auth";
 import { useAuth } from "@/auth/AuthProvider";
+import { useFeatureAccess } from "@/lib/feature-access";
 import { onboardingResume } from "@/lib/home";
 import { openPath } from "@/lib/navigation";
 import { icon, radius, themedStyles, type, useTheme, weight } from "@/theme";
@@ -19,41 +20,15 @@ import { withAlpha } from "@lasagna/design";
 import { failed } from "@/ui/feedback";
 import { Track } from "@/ui/Track";
 import { pressFeedback } from "@/ui/press";
+import { NAV_SECTIONS, drawerSections } from "./drawer-nav";
 
 // The contents of packages/web/src/components/layout/mobile-nav.tsx: the
 // sidebar's sections minus every tab's page (Overview, and Spending, which is
 // a tab here), with the brand header and the account foot pinned.
 
-const ios17 = Number(Platform.Version) >= 17;
-
 // The menu is navigation chrome in a fixed-width panel: its text stops growing
 // here, so no label ever breaks inside a word.
 const DRAWER_MAX_SCALE = 1.3;
-
-type NavItem = { label: string; icon: SFSymbol; path: string };
-// No section holds a single row (owner, 2026-11-24): Spending is a tab here, so the web's "Income &
-// expenses" would be Transactions alone, and it joins the everyday pages instead.
-const NAV_SECTIONS: Array<{ section: string; items: NavItem[] }> = [
-  {
-    section: "Day to day",
-    items: [
-      { label: "Transactions", icon: "arrow.left.arrow.right", path: "/transactions" },
-      { label: "Actions", icon: "bolt", path: "/insights" },
-      { label: "Suggestions", icon: "sparkles", path: "/suggestions" },
-      { label: "Financial journey", icon: "square.3.layers.3d", path: "/financial-level" },
-      { label: "Financial scenarios", icon: "list.bullet.clipboard", path: "/scenarios" },
-    ],
-  },
-  {
-    section: "Advanced",
-    items: [
-      { label: "Retirement", icon: "chart.line.uptrend.xyaxis", path: "/retirement" },
-      { label: "Portfolio", icon: "chart.pie", path: "/portfolio" },
-      { label: "Tax", icon: ios17 ? "receipt" : "doc.text", path: "/tax" },
-      { label: "Debt", icon: "exclamationmark.circle", path: "/debt" },
-    ],
-  },
-];
 
 const NAV_PATHS = NAV_SECTIONS.flatMap((s) => s.items.map((i) => i.path));
 const matches = (path: string, location: string) => (path === "/" ? location === "/" : location === path || location.startsWith(`${path}/`));
@@ -75,6 +50,7 @@ export function DrawerMenu({ activePath, close }: { activePath: string; close: (
   const d = useDesign();
   const insets = useSafeAreaInsets();
   const { user, tenant } = useAuth();
+  const access = useFeatureAccess();
 
   // A drawer item goes to the tab when its page is a tab's root, and pushes in the current tab otherwise.
   const go = (path: string) => {
@@ -94,7 +70,7 @@ export function DrawerMenu({ activePath, close }: { activePath: string; close: (
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.nav} showsVerticalScrollIndicator>
-        {NAV_SECTIONS.map(({ section, items }) => (
+        {drawerSections(access).map(({ section, items }) => (
           <View key={section} style={styles.section}>
             <Text maxFontSizeMultiplier={DRAWER_MAX_SCALE} accessibilityRole="header" style={[styles.sectionTitle, { color: t.contentSecondary }]}>
               {section}
