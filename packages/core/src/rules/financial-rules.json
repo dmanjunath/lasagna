@@ -1,6 +1,6 @@
 {
   "$schema": "./financial-rules.schema.json",
-  "updated": "2026-11-30",
+  "updated": "2026-12-03",
   "years": {
     "2025": {
       "tax.standard_deduction": {
@@ -554,6 +554,89 @@
         "source": "irs-notice-2025-67",
         "notes": "modified AGI where the Roth IRA limit starts to shrink"
       }
+    },
+    "2027": {
+      "401k.elective_deferral": {
+        "topic": "contribution_limits",
+        "value": 25500,
+        "accountType": "401k",
+        "unit": "usd_per_year",
+        "source": "irs-newsroom-2027-retirement-limits",
+        "notes": "also 403(b) and governmental 457(b)"
+      },
+      "401k.catch_up": {
+        "topic": "contribution_limits",
+        "value": 8500,
+        "accountType": "401k",
+        "ageMin": 50,
+        "unit": "usd_per_year",
+        "source": "irs-newsroom-2027-retirement-limits"
+      },
+      "401k.catch_up_60_to_63": {
+        "topic": "contribution_limits",
+        "value": 11750,
+        "accountType": "401k",
+        "ageMin": 60,
+        "ageMax": 63,
+        "unit": "usd_per_year",
+        "source": "irs-newsroom-2027-retirement-limits",
+        "notes": "replaces the age 50 catch-up at ages 60 to 63"
+      },
+      "ira.contribution_limit": {
+        "topic": "contribution_limits",
+        "value": 7500,
+        "accountType": "ira",
+        "unit": "usd_per_year",
+        "source": "irs-newsroom-2027-retirement-limits",
+        "notes": "traditional and Roth IRAs together, per person"
+      },
+      "ira.catch_up": {
+        "topic": "contribution_limits",
+        "value": 1100,
+        "accountType": "ira",
+        "ageMin": 50,
+        "unit": "usd_per_year",
+        "source": "irs-newsroom-2027-retirement-limits"
+      },
+      "solo_401k.employee_deferral": {
+        "topic": "contribution_limits",
+        "value": 25500,
+        "accountType": "solo_401k",
+        "unit": "usd_per_year",
+        "source": "irs-newsroom-2027-retirement-limits"
+      },
+      "solo_401k.catch_up": {
+        "topic": "contribution_limits",
+        "value": 8500,
+        "accountType": "solo_401k",
+        "ageMin": 50,
+        "unit": "usd_per_year",
+        "source": "irs-newsroom-2027-retirement-limits"
+      },
+      "roth_ira.phase_out_start": {
+        "topic": "contribution_limits",
+        "byFilingStatus": {
+          "single": 158000,
+          "married_joint": 250000,
+          "married_separate": 0,
+          "head_of_household": 158000
+        },
+        "accountType": "roth_ira",
+        "unit": "usd",
+        "source": "irs-newsroom-2027-retirement-limits",
+        "notes": "modified AGI where the Roth IRA limit starts to shrink"
+      },
+      "tax.standard_deduction": {
+        "topic": "tax",
+        "byFilingStatus": {
+          "single": 16600,
+          "married_joint": 33200,
+          "married_separate": 16600,
+          "head_of_household": 24925
+        },
+        "unit": "usd",
+        "source": "irs-newsroom-2027-tax-inflation-adjustments"
+      }
     }
   },
   "planning": {
@@ -605,9 +688,9 @@
     "planning.emergency_fund_months": {
       "topic": "planning",
       "byEmploymentType": {
+        "1099": 9,
         "default": 6,
-        "self_employed": 9,
-        "1099": 9
+        "self_employed": 9
       },
       "unit": "months",
       "source": "lasagna",
@@ -697,6 +780,16 @@
     }
   },
   "sources": {
+    "irs-newsroom-2027-retirement-limits": {
+      "title": "401(k) limit increases to $25,500 for 2027, IRA limit remains $7,500",
+      "url": "https://www.irs.gov/newsroom/401k-limit-increases-to-25500-for-2027-ira-limit-remains-7500",
+      "retrieved": "2026-12-03"
+    },
+    "irs-newsroom-2027-tax-inflation-adjustments": {
+      "title": "IRS releases tax inflation adjustments for tax year 2027; taxpayers continue to benefit from the Working Families Tax Cuts",
+      "url": "https://www.irs.gov/newsroom/irs-releases-tax-inflation-adjustments-for-tax-year-2027-taxpayers-continue-to-benefit-from-the-working-families-tax-cuts",
+      "retrieved": "2026-12-03"
+    },
     "irs-notice-2025-67": {
       "title": "IRS: 401(k) limit increases to $24,500 for 2026, IRA limit to $7,500",
       "url": "https://www.irs.gov/newsroom/401k-limit-increases-to-24500-for-2026-ira-limit-increases-to-7500",
