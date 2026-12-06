@@ -15,7 +15,7 @@ import Animated, {
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
-import { HELLO_WAVE, INTRO_DELAY, WAVE_HALF, withAlpha } from "@lasagna/design";
+import { ARM_CHEER, ARM_REST, HELLO_WAVE, INTRO_DELAY, withAlpha } from "@lasagna/design";
 import { useTheme as useDesign } from "@/design";
 import { DIVE_DEPTH, holdRemaining, MASCOT_PHASE, mascotOpacity, mascotRearms, nextArmed, nextPrimed, poolScale, PULL_TRIGGER, refreshLook, shouldFire, type RefreshLook } from "@/lib/pull-refresh";
 import { openCount, subscribeOpens } from "@/lib/app-open";
@@ -184,7 +184,8 @@ const DRAIN_MS = 220;
 /**
  * The theme's character dives into sauce. It comes down from under the nav bar
  * with the content as you pull, while a pool of sauce forms under its feet.
- * When the pull arms the refresh it dives in with a splash and bobs there, head
+ * When the pull arms the refresh it dives in, both hands thrown up like a
+ * roller coaster rider's, with a splash, and bobs there, head and hands
  * above the surface, with bubbles rising, while the screen refetches. When it
  * is done it pops out with a shake that flicks off a drop or two, and rises
  * back under the bar as the pool drains. It stays gone until the content is
@@ -202,6 +203,8 @@ function PullMascot({ pull, armed, refreshing, top, shown }: { pull: SharedValue
   const bob = useSharedValue(0);
   const shake = useSharedValue(0);
   const drain = useSharedValue(0);
+  // Both arms, at its side (hidden) until the dive throws them up like a roller coaster rider's.
+  const arms = useSharedValue(refreshing ? ARM_CHEER : ARM_REST);
   // Each splash replays its drops: a dive in, a pop out.
   const [splash, setSplash] = useState(0);
   const [flick, setFlick] = useState(0);
@@ -214,6 +217,8 @@ function PullMascot({ pull, armed, refreshing, top, shown }: { pull: SharedValue
       phase.value = MASCOT_PHASE.held;
       // In it goes: a quick crouch up, then down into the sauce.
       dive.value = withSequence(withTiming(-0.12, { duration: 110, easing: Easing.out(Easing.quad) }), withTiming(1, { duration: 260, easing: Easing.in(Easing.quad) }));
+      // Hands up from the sides as the drop starts, and they stay up in the sauce.
+      arms.value = withSequence(withTiming(ARM_REST, { duration: 0 }), withDelay(90, withTiming(ARM_CHEER, { duration: 240, easing: Easing.out(Easing.quad) })));
       const sway = { duration: 520, easing: Easing.inOut(Easing.sin) };
       bob.value = withDelay(420, withRepeat(withSequence(withTiming(-3, sway), withTiming(0, sway)), -1));
       setSplash((n) => n + 1);
@@ -224,12 +229,14 @@ function PullMascot({ pull, armed, refreshing, top, shown }: { pull: SharedValue
     phase.value = MASCOT_PHASE.leaving;
     // Out it pops, gives itself a shake, and goes.
     dive.value = withSpring(0, { damping: 12, stiffness: 260 });
+    // Hands back down to its sides as it climbs out.
+    arms.value = withTiming(ARM_REST, { duration: 180, easing: Easing.inOut(Easing.quad) });
     const tilt = (deg: number, ms: number) => withTiming(deg, { duration: ms, easing: Easing.inOut(Easing.sin) });
     shake.value = withDelay(60, withSequence(tilt(-8, 50), tilt(8, 55), tilt(-5, 50), tilt(0, 50)));
     drain.value = withTiming(1, { duration: DRAIN_MS, easing: Easing.out(Easing.quad) });
     setFlick((n) => n + 1);
     exit.value = withDelay(FINISH_MS, withTiming(1, { duration: EXIT_MS, easing: Easing.in(Easing.quad) }));
-  }, [refreshing, phase, exit, dive, bob, shake, drain]);
+  }, [refreshing, phase, exit, dive, bob, shake, drain, arms]);
   // Gone and the content back at rest: follow the next pull.
   useAnimatedReaction(
     () => mascotRearms(phase.value, pull.value, exit.value, REST),
@@ -239,6 +246,7 @@ function PullMascot({ pull, armed, refreshing, top, shown }: { pull: SharedValue
       exit.value = 0;
       dive.value = 0;
       drain.value = 0;
+      arms.value = ARM_REST;
       // A finished pull is spent: only a new drag shows it again, not the content still settling at rest.
       armed.value = false;
     },
@@ -276,7 +284,7 @@ function PullMascot({ pull, armed, refreshing, top, shown }: { pull: SharedValue
         </Animated.View>
         <View style={styles.diveBody}>
           <Animated.View style={[styles.feet, body]}>
-            <Mascot name="happy" width={MASCOT_WIDTH} />
+            <Mascot name="happy" width={MASCOT_WIDTH} arms={{ left: arms, right: arms }} />
           </Animated.View>
         </View>
         {refreshing ? <Bubbles color={sauce} /> : null}
@@ -396,13 +404,14 @@ const RETURN_MS = 220;
  * back with a short fade once it has left, so the two are never on screen
  * together. Each time the user sees the app open (a fresh launch, or a return
  * from the background, once Face ID and the launch screen are gone) it waves
- * hello with its raised arm alone, three times, while Home is the screen in
+ * hello: its right arm comes up from its side, waves three times and goes back
+ * down, while Home is the screen in
  * view; never on a tab switch. Reduce Motion: no wave.
  */
 export function RefreshMascot({ children, width, blink }: { children?: ReactNode; /** The mascot's width: given, the wrapper draws it itself with a waving arm. */ width?: number; /** Blink every few seconds (Home). */ blink?: boolean }) {
   const ctx = useContext(PullRefreshContext);
   const reduceMotion = useReducedMotion();
-  const arm = useSharedValue(0);
+  const arm = useSharedValue(ARM_REST);
 
   // The hello: one per open the user sees, only while Home is in view.
   const focused = useRef(false);
@@ -418,8 +427,7 @@ export function RefreshMascot({ children, width, blink }: { children?: ReactNode
   useEffect(() => {
     if (reduceMotion || !width || opens === 0 || opens <= lastWaved || !focused.current) return;
     lastWaved = opens;
-    const out = (deg: number) => withTiming(deg, { duration: WAVE_HALF, easing: Easing.inOut(Easing.sin) });
-    const [first, ...rest] = HELLO_WAVE.map(out);
+    const [first, ...rest] = HELLO_WAVE.map(({ deg, ms }) => withTiming(deg, { duration: ms, easing: Easing.inOut(Easing.sin) }));
     arm.value = withDelay(INTRO_DELAY, withSequence(first, ...rest));
   }, [opens, reduceMotion, width, arm]);
 
@@ -435,7 +443,7 @@ export function RefreshMascot({ children, width, blink }: { children?: ReactNode
     },
   );
   const style = useAnimatedStyle(() => ({ opacity: present.value }));
-  const content = width ? <Mascot name="happy" width={width} arm={arm} blink={blink} /> : children;
+  const content = width ? <Mascot name="happy" width={width} arms={{ right: arm }} blink={blink} /> : children;
   return <Animated.View style={[styles.feet, style]}>{content}</Animated.View>;
 }
 

@@ -1,53 +1,83 @@
-// The happy artwork's raised arm (src/mascot/happy.svg) is one stroke from the
-// shoulder at (122, 70) up to (134, 50) in a 140 by 124 box. For a real wave it
-// is lifted out into its own layer and turned at the shoulder. Shared so the web
-// and the native app wave the same arm the same way.
+// Noodle's arms. The artwork (src/mascot/happy.svg) has none: an arm shows
+// only while it moves. Each arm is one stroke from its shoulder, drawn in its
+// own layer and turned at the shoulder. At rest it hangs at Noodle's side and
+// is hidden. It fades in as it lifts off the side and fades out as it comes
+// back. Shared so the web, the native app and the site move the arms the same way.
 
-/** The raised arm's path: it starts at the shoulder. */
-const ARM_PATH = /<path d="M122 70 L134 50"[^>]*\/>/;
+export type ArmSide = "left" | "right";
 
 /**
- * Room the arm layer draws into past the artwork's right and top edges, in
- * artwork units, so a wide wave is never clipped by the 140 by 124 box.
+ * Where each arm starts, in the 140 by 124 artwork: the left on the front
+ * face's edge, the right on the side face's edge, at the same height on the
+ * slice (the side face is drawn 14 units higher).
  */
-export const ARM_ROOM = 24;
-/** The arm layer's own box: the artwork plus ARM_ROOM to the right and above. */
-export const ARM_BOX = { x: 0, y: -ARM_ROOM, w: 140 + ARM_ROOM, h: 124 + ARM_ROOM } as const;
-/** The shoulder as fractions of the arm layer's box, for its transform origin. */
-export const ARM_SHOULDER = { x: 122 / ARM_BOX.w, y: (70 - ARM_BOX.y) / ARM_BOX.h } as const;
+export const SHOULDERS = { left: { x: 16, y: 74 }, right: { x: 123, y: 60 } } as const;
+/** An arm's length, in artwork units. */
+export const ARM_LEN = 24;
 
-/** The hello wave, as the native app plays it: degrees from the raised rest, clockwise. */
-export const WAVE_OUT = 40;
-export const WAVE_BACK = -18;
+/** Room each arm layer draws into past every edge of the artwork, so a raised or waving arm is never clipped. */
+export const ARM_ROOM = 24;
+/** An arm layer's box: the artwork plus ARM_ROOM on every side. */
+export const ARM_BOX = { x: -ARM_ROOM, y: -ARM_ROOM, w: 140 + 2 * ARM_ROOM, h: 124 + 2 * ARM_ROOM } as const;
+
+// An arm's angle is in degrees away from hanging straight down, toward the outside.
+/** At Noodle's side: where every move starts and ends. The arm is hidden here. */
+export const ARM_REST = 25;
+/** Raised to wave. */
+export const ARM_UP = 135;
+/** Both hands up, a roller coaster rider's: the dive into the sauce. */
+export const ARM_CHEER = 148;
+
+/** One move of an arm: the angle it turns to, and how long the turn takes in ms. */
+export type ArmMove = { deg: number; ms: number };
 /** One half of a wave (out, or back), in ms. */
 export const WAVE_HALF = 260;
+/** Lifting the arm from the side, or lowering it back, in ms. */
+export const ARM_LIFT = 340;
 /** The hello waits this long for the screen to settle before the arm starts. */
 export const INTRO_DELAY = 400;
-/** The hello's arm angles, one per half wave: three waves, then back to rest. */
-export const HELLO_WAVE = [WAVE_OUT, WAVE_BACK, WAVE_OUT, WAVE_BACK, WAVE_OUT, 0] as const;
+/** The hello, from ARM_REST: the right arm comes up from the side, waves three times, and goes back down. */
+export const HELLO_WAVE: readonly ArmMove[] = [
+  { deg: ARM_UP, ms: ARM_LIFT },
+  { deg: ARM_UP - 35, ms: WAVE_HALF },
+  { deg: ARM_UP + 15, ms: WAVE_HALF },
+  { deg: ARM_UP - 35, ms: WAVE_HALF },
+  { deg: ARM_UP + 15, ms: WAVE_HALF },
+  { deg: ARM_UP - 35, ms: WAVE_HALF },
+  { deg: ARM_REST, ms: ARM_LIFT },
+];
+/** The whole hello, in ms. */
+export const HELLO_MS = HELLO_WAVE.reduce((t, m) => t + m.ms, 0);
 
-/**
- * The artwork without its raised arm, and the arm alone in its wider box, or
- * null where the artwork has no raised arm (the sleepy one, another theme's).
- */
-export function splitWavingArm(svg: string): { body: string; arm: string } | null {
-  const match = svg.match(ARM_PATH);
-  const open = svg.match(/^<svg[^>]*>/);
-  if (!match || !open) return null;
-  const armOpen = open[0].replace(/viewBox="[^"]*"/, `viewBox="${ARM_BOX.x} ${ARM_BOX.y} ${ARM_BOX.w} ${ARM_BOX.h}"`);
-  return { body: svg.replace(ARM_PATH, ""), arm: `${armOpen}${match[0]}</svg>` };
+/** An arm fades in over this many ms as it leaves the side, and out over as many as it gets back. */
+export const ARM_FADE = 80;
+
+/** The arm layer's rotation, clockwise in degrees, for an arm at `deg`. The left turns outward clockwise, the right the other way. */
+export function armTurn(side: ArmSide, deg: number): number {
+  return side === "left" ? deg : -deg;
 }
 
-/**
- * Where the hand ends up for an arm turned `deg` degrees clockwise about the
- * shoulder, in the artwork's coordinates. The wave's bounds keep it right of
- * the body (x 124) and inside the arm layer's box.
- */
-export function waveHand(deg: number): { x: number; y: number } {
+/** The arm alone, hanging straight down from its shoulder, in an ARM_BOX sized SVG. currentColor is the outline. */
+export function armSvg(side: ArmSide): string {
+  const s = SHOULDERS[side];
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${ARM_BOX.x} ${ARM_BOX.y} ${ARM_BOX.w} ${ARM_BOX.h}">` +
+    `<path d="M${s.x} ${s.y} L${s.x} ${s.y + ARM_LEN}" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>`
+  );
+}
+
+/** The shoulder as fractions of the arm layer's box, for its transform origin. */
+export function armOrigin(side: ArmSide): { x: number; y: number } {
+  const s = SHOULDERS[side];
+  return { x: (s.x - ARM_BOX.x) / ARM_BOX.w, y: (s.y - ARM_BOX.y) / ARM_BOX.h };
+}
+
+/** Where the hand is for an arm at `deg`, in the artwork's coordinates. */
+export function armHand(side: ArmSide, deg: number): { x: number; y: number } {
+  const s = SHOULDERS[side];
   const r = (deg * Math.PI) / 180;
-  const dx = 12;
-  const dy = -20;
-  return { x: 122 + dx * Math.cos(r) - dy * Math.sin(r), y: 70 + dx * Math.sin(r) + dy * Math.cos(r) };
+  const out = side === "left" ? -1 : 1;
+  return { x: s.x + out * ARM_LEN * Math.sin(r), y: s.y + ARM_LEN * Math.cos(r) };
 }
 
 // The happy artwork's eyes are at (48, 73) and (74, 73) on the ricotta layer.
@@ -66,4 +96,4 @@ export const BLINK_EVERY = 4200;
 /** One blink, closing and opening, in ms. */
 export const BLINK_MS = 180;
 /** The first blink waits for the hello wave to finish. */
-export const BLINK_START = INTRO_DELAY + HELLO_WAVE.length * WAVE_HALF + 600;
+export const BLINK_START = INTRO_DELAY + HELLO_MS + 600;

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" color="#2A2420" viewBox="0 0 140 124" role="img" aria-label="Noodle, a lasagna slice, asleep">
-  <!-- currentColor is the outline token: the silhouette and arms, the strokes that meet the page. It defaults to ink (the color attribute above). The app sets it from the theme so the outline stays visible on a dark canvas. Every other color is the artwork itself. -->
+  <!-- currentColor is the outline token: the silhouette, the strokes that meet the page. It defaults to ink (the color attribute above). The app sets it from the theme so the outline stays visible on a dark canvas. Every other color is the artwork itself. -->
   <!-- right side face (depth) -->
   <path d="M106 44 L124 30 L124 94 L106 108 Z" fill="#E9B23A"/>
   <path d="M106 58 L124 44 L124 52 L106 66 Z" fill="#C8341F"/>

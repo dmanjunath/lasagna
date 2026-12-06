@@ -1,18 +1,32 @@
 ---
+import { ARM_FADE, ARM_REST, HELLO_MS, HELLO_WAVE, INTRO_DELAY, armTurn } from "@lasagna/design";
 import { mascot } from "../lib/design";
 
-// The Noodle mascot with its raised arm in its own layer, turned at the
-// shoulder for the hello wave: three waves, then rest, the same arc and timing
-// the app uses (packages/design mascot-arm). The body never moves.
+// The Noodle mascot. The artwork has no arms. With `wave`, its right arm is its
+// own layer, hidden at its side: it comes up, waves three times and goes back
+// down, the same moves and timing the app uses (packages/design mascot-arm).
+// The body never moves.
 export interface Props {
   width?: number;
   wave?: boolean;
   label?: string;
 }
 const { width = 160, wave = true, label = "Noodle, a lasagna slice, waving hello" } = Astro.props;
+
+let t = 0;
+const hello = [{ deg: ARM_REST, ms: 0 }, ...HELLO_WAVE]
+  .map(({ deg, ms }) => {
+    t += ms;
+    return `${((t / HELLO_MS) * 100).toFixed(2)}% { transform: rotate(${armTurn("right", deg)}deg); }`;
+  })
+  .join(" ");
+// Hidden at the side: it shows as it leaves, and goes as it gets back.
+const fade = ((ARM_FADE / HELLO_MS) * 100).toFixed(2);
+const shown = `0% { opacity: 0 } ${fade}% { opacity: 1 } ${(100 - Number(fade)).toFixed(2)}% { opacity: 1 } 100% { opacity: 0 }`;
 ---
 
 <span class:list={["mascot", { wave }]} style={`--w:${width}px`} role="img" aria-label={label}>
+  {wave && <span class="m-arm" aria-hidden="true" set:html={mascot.arm} />}
   <span class="m-body" aria-hidden="true" set:html={mascot.body} />
-  {mascot.arm && <span class="m-arm" aria-hidden="true" set:html={mascot.arm} />}
 </span>
+{wave && <style is:global set:html={`@keyframes hello { ${hello} } @keyframes hello-shown { ${shown} } @media (prefers-reduced-motion: no-preference) { .js .mascot.wave .m-arm svg { animation: hello ${HELLO_MS}ms ease-in-out ${INTRO_DELAY}ms 1 both, hello-shown ${HELLO_MS}ms linear ${INTRO_DELAY}ms 1 both; } }`} />}

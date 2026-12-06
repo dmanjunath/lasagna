@@ -2,8 +2,9 @@
 import { mascotParts } from "../../lib/design";
 
 // Noodle inside an illustration's SVG, in the artwork's own 140 by 124 units,
-// placed at (x, y) and scaled. The raised arm is its own group so a script can
-// turn it at the shoulder (122, 70) for a wave. The outer group carries no
+// placed at (x, y) and scaled. The artwork has no arms. The right arm is its
+// own group, hidden at Noodle's side, so a script can bring it up and turn it
+// at the shoulder for a wave. Drawn under the body, behind the slice's edge. The outer group carries no
 // transform attribute, so the script can move it without losing the placement.
 export interface Props {
   x: number;
@@ -19,8 +20,8 @@ const { x, y, scale = 1, fx, step, blink } = Astro.props;
 
 <g class="il-noodle" data-fx={fx} data-step={step}>
   <g transform={`translate(${x} ${y}) scale(${scale})`}>
+    <g class="il-arm" opacity="0" set:html={mascotParts.arm} />
     <g set:html={mascotParts.body} />
-    {mascotParts.arm && <g class="il-arm" set:html={mascotParts.arm} />}
     {blink && [48, 74].map((cx) => (
       <g class="il-lid">
         <ellipse cx={cx} cy="73" rx="5.8" ry="5.6" fill="#FFF6E0" />

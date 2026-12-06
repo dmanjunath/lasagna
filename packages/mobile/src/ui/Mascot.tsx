@@ -14,7 +14,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { SvgXml } from "react-native-svg";
 import { useTheme } from "@/design";
-import { ARM_BOX, ARM_SHOULDER, BLINK_EVERY, BLINK_LIDS, BLINK_MS, BLINK_START, LID_BOX, LID_SVG, splitWavingArm } from "@lasagna/design";
+import { ARM_BOX, ARM_REST, BLINK_EVERY, BLINK_LIDS, BLINK_MS, BLINK_START, LID_BOX, LID_SVG, armOrigin, armSvg, type ArmSide } from "@lasagna/design";
 
 // The artwork is 140 by 124 (packages/design/src/mascot/*.svg).
 const ASPECT = 124 / 140;
@@ -23,9 +23,10 @@ const ASPECT = 124 / 140;
  * The theme's character: `happy` greets, `sleepy` waits on an empty screen.
  * Renders nothing when the theme has no mascot. Decorative unless given a label.
  * The artwork's outline token (currentColor) takes the scheme's ink, so the
- * silhouette and arms read on a dark canvas as on a light one. Given `arm`
- * (degrees, on the UI thread), the raised arm is drawn on its own layer and
- * turns at the shoulder: a real wave, not a tilt of the whole body. With
+ * silhouette reads on a dark canvas as on a light one. The artwork has no
+ * arms. Given `arms` (each an angle on the UI thread, ARM_REST at Noodle's
+ * side), each arm is drawn on its own layer and turns at the shoulder: hidden
+ * at the side, shown once it lifts off it. With
  * `blink`, the happy artwork closes its eyes for a moment every few seconds
  * once the hello is over. Reduce Motion: no blink.
  */
@@ -34,7 +35,7 @@ export function Mascot({
   width,
   label,
   outline,
-  arm,
+  arms,
   blink,
 }: {
   name: "happy" | "sleepy";
@@ -42,8 +43,8 @@ export function Mascot({
   label?: string;
   /** The outline on a surface of the other scheme (the always-dark toast). */
   outline?: string;
-  /** The waving arm's turn in degrees, 0 at rest. Only the happy artwork has a raised arm. */
-  arm?: SharedValue<number>;
+  /** Each arm's angle in degrees away from hanging down (ARM_REST is at the side, hidden). The happy artwork only. */
+  arms?: Partial<Record<ArmSide, SharedValue<number>>>;
   /** Blink every few seconds (the happy artwork only). */
   blink?: boolean;
 }) {
@@ -57,9 +58,9 @@ export function Mascot({
     accessibilityElementsHidden: !label,
     importantForAccessibility: (label ? "yes" : "no-hide-descendants") as "yes" | "no-hide-descendants",
   };
-  const split = arm ? splitWavingArm(mascot[name]) : null;
+  const moving = name === "happy" && arms ? (["left", "right"] as const).filter((side) => arms[side]) : [];
   const lids = blink && name === "happy" ? <Lids width={width} /> : null;
-  if (!split || !arm) {
+  if (!moving.length) {
     if (!lids) return <SvgXml xml={mascot[name]} color={ink} width={width} height={height} {...a11y} />;
     return (
       <View style={{ width, height }} {...a11y}>
@@ -70,8 +71,10 @@ export function Mascot({
   }
   return (
     <View style={{ width, height }} {...a11y}>
-      <WavingArm xml={split.arm} arm={arm} width={width} height={height} color={ink} />
-      <SvgXml xml={split.body} color={ink} width={width} height={height} style={StyleSheet.absoluteFill} />
+      {moving.map((side) => (
+        <Arm key={side} side={side} deg={arms![side]!} width={width} color={ink} />
+      ))}
+      <SvgXml xml={mascot[name]} color={ink} width={width} height={height} style={StyleSheet.absoluteFill} />
       {lids}
     </View>
   );
@@ -107,21 +110,27 @@ function Lids({ width }: { width: number }) {
 }
 
 /**
- * The arm alone, turning about the shoulder, drawn under the body as the
- * artwork draws it. Its layer runs past the artwork's right and top edges
- * (ARM_BOX), so a wide wave is never clipped.
+ * One arm alone, turning about its shoulder, drawn under the body so it comes
+ * out from behind the slice's edge. Its layer runs past every edge of the
+ * artwork (ARM_BOX), so a raised or waving arm is never clipped. Hidden at the
+ * side, it fades in over the first 10 degrees of a lift (about ARM_FADE ms).
  */
-function WavingArm({ xml, arm, width, height, color }: { xml: string; arm: SharedValue<number>; width: number; height: number; color: string }) {
-  const style = useAnimatedStyle(() => ({ transform: [{ rotate: `${arm.value}deg` }] }));
+function Arm({ side, deg, width, color }: { side: ArmSide; deg: SharedValue<number>; width: number; color: string }) {
+  const sign = side === "left" ? 1 : -1;
+  const style = useAnimatedStyle(() => ({
+    opacity: Math.min(1, Math.max(0, (deg.value - ARM_REST) / 10)),
+    transform: [{ rotate: `${sign * deg.value}deg` }],
+  }));
   const k = width / 140;
   const w = ARM_BOX.w * k;
   const h = ARM_BOX.h * k;
+  const o = armOrigin(side);
   return (
     <Animated.View
       pointerEvents="none"
-      style={[{ position: "absolute", left: ARM_BOX.x * k, top: ARM_BOX.y * k, width: w, height: h, transformOrigin: `${ARM_SHOULDER.x * 100}% ${ARM_SHOULDER.y * 100}%` }, style]}
+      style={[{ position: "absolute", left: ARM_BOX.x * k, top: ARM_BOX.y * k, width: w, height: h, transformOrigin: `${o.x * 100}% ${o.y * 100}%` }, style]}
     >
-      <SvgXml xml={xml} color={color} width={w} height={h} />
+      <SvgXml xml={armSvg(side)} color={color} width={w} height={h} />
     </Animated.View>
   );
 }

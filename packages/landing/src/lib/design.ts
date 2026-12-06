@@ -1,4 +1,4 @@
-import { getTheme, splitWavingArm } from "@lasagna/design";
+import { armSvg, getTheme } from "@lasagna/design";
 import { toCss } from "@lasagna/design/build/toCss";
 import { fontsUrl, iconTileSvg } from "@lasagna/design/build/webCss";
 import happy from "@lasagna/design/mascot/happy.svg?raw";
@@ -14,14 +14,14 @@ export const designCss = toCss(theme);
 export const fonts = fontsUrl(theme);
 /** The app icon tile (the mascot on the brand fill), as an SVG string. */
 export const tileSvg = iconTileSvg(theme, 180) ?? "";
-/** The mascot split into a still body and the raised arm, for the hello wave. */
-export const mascot = splitWavingArm(happy) ?? { body: happy, arm: "" };
+/** The mascot, which has no arms, and its right arm alone (hanging at its side, in the wider ARM_BOX) for the hello wave. */
+export const mascot = { body: happy, arm: armSvg("right") };
 export const fullMascot = happy;
 
 /**
  * The mascot's artwork without its outer <svg>, for placing Noodle inside an
  * illustration in the artwork's own 140 by 124 coordinates. `arm` is the
- * raised arm alone, turned at the shoulder (122, 70) for a wave.
+ * right arm alone, hanging from its shoulder, turned there for a wave.
  */
 const inner = (svg: string) => svg.replace(/^<svg[^>]*>/, "").replace(/<\/svg>\s*$/, "").replace(/<!--[\s\S]*?-->/g, "");
-export const mascotParts = { body: inner(mascot.body), arm: mascot.arm ? inner(mascot.arm) : "" };
+export const mascotParts = { body: inner(mascot.body), arm: inner(mascot.arm) };

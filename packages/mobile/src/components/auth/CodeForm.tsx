@@ -73,7 +73,11 @@ export function CodeForm({ req, onSession, onLeave }: { req: CodePurpose; onSess
   );
 }
 
+const CODE_SPACING = 8;
+
 const styles = themedStyles(() => StyleSheet.create({
-  code: { ...type.amount, letterSpacing: 8, textAlign: "center" },
+  // No lineHeight: UIKit would place a single-line input's text off center by it (inputType). The letter
+  // spacing also follows the last digit, so the left padding takes as much again to keep the code centered.
+  code: { ...type.amount, lineHeight: undefined, letterSpacing: CODE_SPACING, textAlign: "center", paddingLeft: 14 + CODE_SPACING },
   links: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, paddingTop: 2 },
 }));

@@ -87,21 +87,10 @@ p { margin: 0; }
 .mascot { position: relative; display: inline-block; width: var(--w); aspect-ratio: 140 / 124; color: rgb(var(--ui-content)); }
 .mascot .m-body, .mascot .m-arm { position: absolute; inset: 0; }
 .mascot .m-body svg { width: 100%; height: 100%; }
-/* The arm layer's box is the artwork plus 24 units right and above (ARM_BOX). */
-.mascot .m-arm { left: 0; top: calc(var(--w) * -24 / 140); width: calc(var(--w) * 164 / 140); height: calc(var(--w) * 148 / 140); }
-.mascot .m-arm svg { width: 100%; height: 100%; transform-origin: calc(122 / 164 * 100%) calc(94 / 148 * 100%); }
+/* The arm layer's box is the artwork plus 24 units on every side (ARM_BOX). It turns at the right shoulder (123, 60), and is hidden at the side unless the hello plays (Mascot.astro). */
+.mascot .m-arm { left: calc(var(--w) * -24 / 140); top: calc(var(--w) * -24 / 140); width: calc(var(--w) * 188 / 140); height: calc(var(--w) * 172 / 140); }
+.mascot .m-arm svg { width: 100%; height: 100%; opacity: 0; transform-origin: calc(147 / 188 * 100%) calc(84 / 172 * 100%); }
 .dark .mascot .m-body svg, .dark .mascot .m-arm svg { color: rgb(var(--ui-content)); }
-.js .mascot.wave .m-arm svg { animation: hello 1560ms ease-in-out 400ms 1 both; }
-@keyframes hello {
-  0% { transform: rotate(0deg); }
-  16.66% { transform: rotate(40deg); }
-  33.33% { transform: rotate(-18deg); }
-  50% { transform: rotate(40deg); }
-  66.66% { transform: rotate(-18deg); }
-  83.33% { transform: rotate(40deg); }
-  100% { transform: rotate(0deg); }
-}
-@media (prefers-reduced-motion: reduce) { .js .mascot.wave .m-arm svg { animation: none; } }
 
 /* ── Nav ────────────────────────────────────────────────────────── */
 .nav { position: sticky; top: 0; z-index: 50; background: rgb(var(--ui-panel)); border-bottom: 1px solid var(--ui-hairline); box-shadow: var(--ui-shadow-sm); }

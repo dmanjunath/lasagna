@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { ARM_BOX, ARM_SHOULDER, BLINK_EVERY, BLINK_LIDS, BLINK_MS, BLINK_START, HELLO_WAVE, INTRO_DELAY, LID_BOX, LID_SVG, WAVE_HALF, splitWavingArm, type Theme } from '@lasagna/design';
+import { useEffect, useRef } from 'react';
+import { ARM_BOX, ARM_FADE, ARM_REST, BLINK_EVERY, BLINK_LIDS, BLINK_MS, BLINK_START, HELLO_MS, HELLO_WAVE, INTRO_DELAY, LID_BOX, LID_SVG, armOrigin, armSvg, armTurn, type Theme } from '@lasagna/design';
 
 /** The artwork as inline SVG filling its box. Its fixed outline color goes, so currentColor comes from the wrapper. */
 function svgHtml(svg: string) {
@@ -22,15 +22,15 @@ function takeHello(): boolean {
 /**
  * The design's character (packages/design mascot art). In the artwork
  * currentColor is the outline, so it follows the text color here and stays
- * visible on a dark canvas. With `wave`, the raised arm is its own layer and
- * waves hello three times on the first showing in a session, the native app's
- * hello: only the arm moves. With `blink`, the happy artwork closes its eyes
+ * visible on a dark canvas. The artwork has no arms. With `wave`, the right arm
+ * is its own layer, hidden at Noodle's side: on the first showing in a session
+ * it comes up from the side, waves hello three times and goes back down, the
+ * native app's hello. Only the arm moves. With `blink`, the happy artwork closes its eyes
  * for a moment every few seconds once the hello is over.
  */
 export function Mascot({ theme, name = 'happy', className, wave = false, blink = false }: { theme: Theme; name?: 'happy' | 'sleepy'; className?: string; wave?: boolean; blink?: boolean }) {
   const svg = theme.mascot?.[name];
-  const split = useMemo(() => (wave && svg ? splitWavingArm(svg) : null), [wave, svg]);
-  const hasArm = !!split;
+  const hasArm = wave && name === 'happy' && !!svg;
   const armRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
@@ -38,13 +38,22 @@ export function Mascot({ theme, name = 'happy', className, wave = false, blink =
     if (!arm || typeof arm.animate !== 'function') return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     if (!takeHello()) return;
-    // One half wave per segment, each eased like the native wave's sine timing.
-    const frames = [0, ...HELLO_WAVE].map((deg) => ({ transform: `rotate(${deg}deg)`, easing: 'ease-in-out' }));
-    const anim = arm.animate(frames, { duration: HELLO_WAVE.length * WAVE_HALF, delay: INTRO_DELAY });
+    // One keyframe per move, each eased like the native wave's sine timing.
+    let t = 0;
+    const frames = [{ deg: ARM_REST, ms: 0 }, ...HELLO_WAVE].map(({ deg, ms }) => {
+      t += ms;
+      return { transform: `rotate(${armTurn('right', deg)}deg)`, offset: t / HELLO_MS, easing: 'ease-in-out' };
+    });
+    const timing = { duration: HELLO_MS, delay: INTRO_DELAY };
+    const anim = arm.animate(frames, timing);
+    // Hidden at the side: it shows as it leaves, and goes as it gets back.
+    const fade = ARM_FADE / HELLO_MS;
+    const shown = arm.animate([{ opacity: 0 }, { opacity: 1, offset: fade }, { opacity: 1, offset: 1 - fade }, { opacity: 0 }], timing);
     let done = false;
     anim.onfinish = () => { done = true; };
     return () => {
       anim.cancel();
+      shown.cancel();
       // Unmounted before it finished (a quick navigation, or React's development remount): the
       // session's hello is still owed, so the next showing plays it.
       if (!done) {
@@ -93,7 +102,7 @@ export function Mascot({ theme, name = 'happy', className, wave = false, blink =
       ))}
     </span>
   ) : null;
-  if (!split) {
+  if (!hasArm) {
     if (!lids) return <span className={className} aria-hidden dangerouslySetInnerHTML={{ __html: svgHtml(svg) }} />;
     return (
       <span className={className} aria-hidden style={{ position: 'relative' }}>
@@ -102,23 +111,26 @@ export function Mascot({ theme, name = 'happy', className, wave = false, blink =
       </span>
     );
   }
-  // The arm layer is the artwork's box plus room to the right and above, so a wide wave is never clipped.
+  // The arm layer is the artwork's box plus room on every side, so a wide wave is never clipped. Drawn
+  // under the body, as an arm behind the slice's edge. Hidden (at the side) unless the hello is playing.
+  const origin = armOrigin('right');
   return (
     <span className={className} aria-hidden style={{ position: 'relative' }}>
-      <span className="absolute inset-0 block" dangerouslySetInnerHTML={{ __html: svgHtml(split.body) }} />
       <span
         ref={armRef}
         data-mascot-arm
         className="absolute block"
         style={{
-          left: 0,
+          left: `${(ARM_BOX.x / 140) * 100}%`,
           top: `${(ARM_BOX.y / 124) * 100}%`,
           width: `${(ARM_BOX.w / 140) * 100}%`,
           height: `${(ARM_BOX.h / 124) * 100}%`,
-          transformOrigin: `${ARM_SHOULDER.x * 100}% ${ARM_SHOULDER.y * 100}%`,
+          transformOrigin: `${origin.x * 100}% ${origin.y * 100}%`,
+          opacity: 0,
         }}
-        dangerouslySetInnerHTML={{ __html: svgHtml(split.arm) }}
+        dangerouslySetInnerHTML={{ __html: svgHtml(armSvg('right')) }}
       />
+      <span className="absolute inset-0 block" dangerouslySetInnerHTML={{ __html: svgHtml(svg) }} />
       {lids}
     </span>
   );

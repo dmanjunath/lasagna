@@ -5,14 +5,14 @@
 //
 // A picture marks its moving parts with data-fx (how each one enters) and
 // data-step (when: steps play in order, parts within a step slightly
-// staggered). A Noodle with a raised arm waves once everything has settled,
+// staggered). A Noodle with an arm waves once everything has settled,
 // and a Noodle with eyelids then blinks every few seconds.
 
 // The mini animate drives the browser's own animations (WAAPI), which keeps the
 // bundle a few KB instead of the full engine.
 import { inView } from "motion";
 import { animate } from "motion/mini";
-import { HELLO_WAVE, INTRO_DELAY, WAVE_HALF } from "@lasagna/design";
+import { ARM_FADE, ARM_REST, HELLO_MS, HELLO_WAVE, INTRO_DELAY, SHOULDERS, armTurn } from "@lasagna/design";
 
 const ease = [0.22, 1, 0.36, 1] as const;
 const bounce = [0.34, 1.4, 0.64, 1] as const;
@@ -55,17 +55,21 @@ const fx: Record<string, Fx> = {
   count: (el, delay) => wait(delay * 1000).then(() => count(el, Number((el as HTMLElement).dataset.to ?? 0), 1100)),
 };
 
-// Turned about the shoulder (122, 70) in the artwork's own units, the same
-// three waves the app plays.
-const turn = (deg: number) => `translate(122px, 70px) rotate(${deg}deg) translate(-122px, -70px)`;
+// Turned about the right shoulder in the artwork's own units: up from the
+// side, the same three waves the app plays, and back down out of sight.
+const { x: sx, y: sy } = SHOULDERS.right;
+const turn = (deg: number) => `translate(${sx}px, ${sy}px) rotate(${armTurn("right", deg)}deg) translate(${-sx}px, ${-sy}px)`;
 async function wave(svg: Element) {
   const arm = svg.querySelector(".il-arm");
   if (!arm) return;
   await wait(INTRO_DELAY);
-  let from = 0;
-  for (const to of HELLO_WAVE) {
-    await animate(arm, { transform: [turn(from), turn(to)] }, { duration: WAVE_HALF / 1000, ease: "easeInOut" });
-    from = to;
+  // Hidden at the side: it shows as it leaves, and goes as it gets back.
+  const fade = ARM_FADE / HELLO_MS;
+  animate(arm, { opacity: [0, 1, 1, 0] }, { duration: HELLO_MS / 1000, times: [0, fade, 1 - fade, 1], ease: "linear" });
+  let from = ARM_REST;
+  for (const { deg, ms } of HELLO_WAVE) {
+    await animate(arm, { transform: [turn(from), turn(deg)] }, { duration: ms / 1000, ease: "easeInOut" });
+    from = deg;
   }
 }
 
